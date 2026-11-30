@@ -4,13 +4,15 @@
 // here. Which server to use is a preference of this computer (localStorage `scribe.lsp`).
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { EditorView, hoverTooltip, keymap, ViewPlugin } from "@codemirror/view";
-import { EditorState, Extension, Prec } from "@codemirror/state";
+import { EditorView, hoverTooltip, keymap, showTooltip, Tooltip, ViewPlugin } from "@codemirror/view";
+import { EditorState, Extension, Prec, StateEffect, StateField } from "@codemirror/state";
 import { autocompletion, Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { globalCompletion, localCompletionSource } from "@codemirror/lang-python";
 import { $, current, isMac, logPanel, root, setLogView, setStatus } from "./core";
+import { Diagnostic, setDiagnostics } from "@codemirror/lint";
+import { cellAt, CellDocument, cellDocument, CellSource } from "./cellsource";
 import { renderMarkdown } from "./markdown";
-import { clearCodeDiagnostics, CodeDiagnostic, setCodeDiagnostics } from "./problems";
+import { clearCodeDiagnostics, CodeDiagnostic, Reference, setCodeDiagnostics, setReferences } from "./problems";
 import { revealLine } from "./project";
 
 export type ServerChoice = "auto" | "basedpyright" | "pyright" | "pylsp" | "off";
@@ -145,7 +147,7 @@ function received(message: any) {
     case "textDocument/publishDiagnostics": {
       const rel = uriRel(params.uri);
       if (!rel) return;
-      setCodeDiagnostics(rel, (params.diagnostics ?? []).map((d: any): CodeDiagnostic => ({
+      const found = (params.diagnostics ?? []).map((d: any): CodeDiagnostic => ({
         line: d.range.start.line + 1,
         col: d.range.start.character,
         endLine: d.range.end.line + 1,
@@ -154,7 +156,9 @@ function received(message: any) {
         message: d.message,
         source: [d.source ?? serverName, d.code].filter((part) => part !== undefined && part !== "").join(" · "),
         unnecessary: (d.tags ?? []).includes(1),
-      })));
+      }));
+      if (notebook?.key === rel) showCellDiagnostics(notebook, found);
+      else if (!virtualDocs.has(rel)) setCodeDiagnostics(rel, found);
       return;
     }
     case "window/logMessage":
@@ -281,6 +285,9 @@ async function startServer(): Promise<boolean> {
           },
           hover: { contentFormat: ["markdown", "plaintext"] },
           definition: { linkSupport: true },
+          references: {},
+          rename: { prepareSupport: true },
+          signatureHelp: { signatureInformation: { documentationFormat: ["markdown", "plaintext"], parameterInformation: { labelOffsetSupport: true }, activeParameterSupport: true }, contextSupport: true },
           publishDiagnostics: { relatedInformation: false, tagSupport: { valueSet: [1, 2] } },
         },
         workspace: { configuration: true, workspaceFolders: true },
@@ -419,6 +426,39 @@ export function pythonClosed(rel: string) {
   setCodeDiagnostics(rel, []);
 }
 
+// ---------- where a request points ----------
+/** A document the server knows and how an editor's positions map onto it: a whole .py file, or one
+ *  notebook cell inside the notebook's virtual document (lines shifted by the cell's start). */
+export interface DocRef {
+  /** Key of the synced document: the project-relative path the server sees. */
+  key: string;
+  /** Editor offset → server position. */
+  at(state: EditorState, pos: number): { line: number; character: number };
+  /** Server position → editor offset, or null when it lies outside this editor (another cell). */
+  back(state: EditorState, p: { line: number; character: number }): number | null;
+  /** Shows a server position of this same document; false when it can't. */
+  reveal(target: EditorView, p: { line: number; character: number }): boolean;
+}
+
+export function fileRef(rel: string): DocRef {
+  return {
+    key: rel,
+    at: position,
+    back: offset,
+    reveal(target, p) {
+      const at = offset(target.state, p);
+      target.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+      target.focus();
+      return true;
+    },
+  };
+}
+
+const docParams = (ref: DocRef, state: EditorState, pos: number) => {
+  flush(ref.key);
+  return { textDocument: { uri: relUri(ref.key) }, position: ref.at(state, pos) };
+};
+
 // ---------- completion ----------
 // CompletionItemKind → CodeMirror's icon names
 const KIND: Record<number, string> = {
@@ -444,19 +484,19 @@ function documentation(detail: string | undefined, doc: any): Node | null {
   return el;
 }
 
-function pythonCompletion(rel: string) {
+/** Completion from the server; `fallback` answers while no server is running. */
+export function pythonCompletion(ref: DocRef, fallback?: (context: CompletionContext) => CompletionResult | null | Promise<CompletionResult | null>) {
   return async (context: CompletionContext): Promise<CompletionResult | null> => {
     const word = context.matchBefore(/\w*/)!;
     const before = context.state.sliceDoc(word.from - 1, word.from);
     const trigger = before === "." && word.from === word.to ? "." : undefined;
     if (!context.explicit && !trigger && word.from === word.to) return null;
     if (!live) {
+      if (fallback) return fallback(context);
       return (await localCompletionSource(context)) ?? (await globalCompletion(context));
     }
-    flush(rel);
     const result = await ask("textDocument/completion", {
-      textDocument: { uri: relUri(rel) },
-      position: position(context.state, context.pos),
+      ...docParams(ref, context.state, context.pos),
       context: trigger ? { triggerKind: 2, triggerCharacter: trigger } : { triggerKind: 1 },
     });
     if (!result || context.aborted) return null;
@@ -468,7 +508,10 @@ function pythonCompletion(rel: string) {
     const options: Completion[] = items.map((item) => {
       const edit = item.textEdit;
       const range = edit?.range ?? edit?.insert;
-      if (range && range.start.line === range.end.line) from = Math.min(from, offset(context.state, range.start));
+      if (range && range.start.line === range.end.line) {
+        const start = ref.back(context.state, range.start);
+        if (start !== null) from = Math.min(from, start);
+      }
       const option: Completion = {
         label: item.label,
         apply: edit?.newText ?? item.insertText ?? item.label,
@@ -489,16 +532,15 @@ function pythonCompletion(rel: string) {
   };
 }
 
-// ---------- hover and go to definition ----------
-function pythonHover(rel: string) {
+// ---------- hover ----------
+function pythonHover(ref: DocRef) {
   return hoverTooltip(async (target, pos) => {
     if (!live) return null;
-    flush(rel);
-    const result = await ask("textDocument/hover", { textDocument: { uri: relUri(rel) }, position: position(target.state, pos) });
+    const result = await ask("textDocument/hover", docParams(ref, target.state, pos));
     const text = markupText(result?.contents).trim();
     if (!text) return null;
-    const start = result.range ? offset(target.state, result.range.start) : pos;
-    const end = result.range ? offset(target.state, result.range.end) : pos;
+    const start = (result.range && ref.back(target.state, result.range.start)) ?? pos;
+    const end = (result.range && ref.back(target.state, result.range.end)) ?? pos;
     return {
       pos: start,
       end,
@@ -513,13 +555,106 @@ function pythonHover(rel: string) {
   }, { hoverTime: 400 });
 }
 
-async function goToDefinition(target: EditorView, rel: string, pos: number): Promise<boolean> {
+// ---------- signature help ----------
+const setSignature = StateEffect.define<Tooltip | null>();
+
+const signatureField = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(tip, tr) {
+    for (const effect of tr.effects) if (effect.is(setSignature)) return effect.value;
+    if (tip && tr.docChanged) return { ...tip, pos: tr.changes.mapPos(tip.pos) };
+    return tip;
+  },
+  provide: (field) => showTooltip.from(field),
+});
+
+function signatureDom(help: any): HTMLElement | null {
+  const signature = help?.signatures?.[help.activeSignature ?? 0] ?? help?.signatures?.[0];
+  if (!signature) return null;
+  const dom = document.createElement("div");
+  dom.className = "cm-lsp-signature";
+  const head = document.createElement("code");
+  const label: string = signature.label;
+  const active = signature.activeParameter ?? help.activeParameter ?? 0;
+  const param = signature.parameters?.[active];
+  let range: [number, number] | null = null;
+  if (param) {
+    if (Array.isArray(param.label)) range = param.label;
+    else {
+      const at = label.indexOf(param.label, label.indexOf("("));
+      if (at >= 0) range = [at, at + param.label.length];
+    }
+  }
+  if (range) {
+    const strong = document.createElement("strong");
+    strong.textContent = label.slice(range[0], range[1]);
+    head.append(label.slice(0, range[0]), strong, label.slice(range[1]));
+  } else head.textContent = label;
+  dom.appendChild(head);
+  const docs = [param && markupText(param.documentation), markupText(signature.documentation)].filter(Boolean).join("\n\n").trim();
+  if (docs) {
+    const more = document.createElement("div");
+    more.className = "cm-lsp-signature-doc";
+    more.innerHTML = renderMarkdown(docs); // sanitised
+    dom.appendChild(more);
+  }
+  return dom;
+}
+
+function signatureHelp(ref: DocRef): Extension {
+  return [
+    signatureField,
+    ViewPlugin.define((target) => {
+      let timer = 0;
+      let asked = 0;
+      const ask_ = (trigger?: string) => {
+        clearTimeout(timer);
+        timer = window.setTimeout(async () => {
+          const mine = ++asked;
+          const pos = target.state.selection.main.head;
+          const open = target.state.field(signatureField) !== null;
+          const help = await ask("textDocument/signatureHelp", {
+            ...docParams(ref, target.state, pos),
+            context: { triggerKind: trigger ? 2 : 3, triggerCharacter: trigger, isRetrigger: open },
+          });
+          if (mine !== asked) return;
+          const dom = signatureDom(help);
+          target.dispatch({ effects: setSignature.of(dom ? { pos: target.state.selection.main.head, above: true, create: () => ({ dom }) } : null) });
+        }, trigger ? 0 : 120);
+      };
+      return {
+        update(u) {
+          if (!live || !capabilities.signatureHelpProvider) return;
+          const open = u.state.field(signatureField) !== null;
+          if (u.docChanged) {
+            let typed = "";
+            u.changes.iterChanges((_a, _b, _c, _d, text) => { typed = text.toString(); });
+            if (typed === "(" || typed === "," || typed === "()") return ask_(typed.charAt(0));
+            if (typed === ")" && open) return u.view.dispatch({ effects: setSignature.of(null) });
+          }
+          if (open && (u.docChanged || u.selectionSet)) ask_();
+        },
+        destroy() { clearTimeout(timer); },
+      };
+    }),
+    keymap.of([{
+      key: "Escape",
+      run: (target) => {
+        if (!target.state.field(signatureField, false)) return false;
+        target.dispatch({ effects: setSignature.of(null) });
+        return true;
+      },
+    }]),
+  ];
+}
+
+// ---------- go to definition ----------
+async function goToDefinition(target: EditorView, ref: DocRef, pos: number): Promise<boolean> {
   if (!live) {
     setStatus(choice === "off" ? "The Python language server is off (Settings > Python)" : "The Python language server isn't running", "err");
     return false;
   }
-  flush(rel);
-  const result = await ask("textDocument/definition", { textDocument: { uri: relUri(rel) }, position: position(target.state, pos) });
+  const result = await ask("textDocument/definition", docParams(ref, target.state, pos));
   const first = Array.isArray(result) ? result[0] : result;
   if (!first) {
     setStatus("No definition found", "");
@@ -528,26 +663,356 @@ async function goToDefinition(target: EditorView, rel: string, pos: number): Pro
   const uri: string = first.targetUri ?? first.uri;
   const range = first.targetSelectionRange ?? first.range;
   const there = uriRel(uri);
-  if (there === rel) {
-    const at = offset(target.state, range.start);
-    target.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
-    target.focus();
-  } else if (there) {
-    await revealLine(there, range.start.line + 1, range.start.character);
-  } else {
-    setStatus(`Defined outside the project: ${uriPath(uri)}:${range.start.line + 1}`, "");
-  }
+  if (there === ref.key) ref.reveal(target, range.start);
+  else if (there && virtualDocs.has(there)) virtualDocs.get(there)!.reveal(range.start);
+  else if (there) await revealLine(there, range.start.line + 1, range.start.character);
+  else setStatus(`Defined outside the project: ${uriPath(uri)}:${range.start.line + 1}`, "");
   return true;
 }
 
-/** F12 / Go to Definition from the menu: the symbol at the main editor's cursor. */
-export function definitionAtCursor(target: EditorView) {
-  const rel = target.dom.getAttribute("data-path") ?? current;
-  if (!rel?.endsWith(".py")) return;
-  goToDefinition(target, rel, target.state.selection.main.head);
+// ---------- find references ----------
+async function findReferences(target: EditorView, ref: DocRef, pos: number) {
+  if (!live) return goToDefinition(target, ref, pos); // reports why nothing can happen
+  const word = target.state.wordAt(pos);
+  const name = word ? target.state.sliceDoc(word.from, word.to) : "symbol";
+  const found: any[] | null = await ask("textDocument/references", { ...docParams(ref, target.state, pos), context: { includeDeclaration: true } });
+  if (!found?.length) {
+    setStatus(`No references to ${name} found`, "");
+    return;
+  }
+  const texts = new Map<string, string[]>();
+  const lineOf = async (rel: string, line: number) => {
+    if (!texts.has(rel)) {
+      const open = synced.get(rel)?.text;
+      const text = open ?? (await invoke<string>("read_file", { root, rel }).catch(() => ""));
+      texts.set(rel, text.split("\n"));
+    }
+    return texts.get(rel)![line] ?? "";
+  };
+  const refs: Reference[] = [];
+  for (const loc of found) {
+    const rel = uriRel(loc.uri);
+    if (!rel) continue;
+    const text = await lineOf(rel, loc.range.start.line);
+    const shown = virtualDocs.get(rel)?.locate(loc.range.start);
+    refs.push(shown
+      ? { file: shown.file, line: shown.line, col: loc.range.start.character, text, cell: shown.cell }
+      : { file: rel, line: loc.range.start.line + 1, col: loc.range.start.character, text });
+  }
+  refs.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line);
+  setReferences(`References to ${name}`, refs);
 }
 
+// ---------- rename ----------
+type TextEdit = { range: { start: { line: number; character: number }; end: { line: number; character: number } }; newText: string };
+
+function applyEdits(state: EditorState, edits: TextEdit[], map: (state: EditorState, p: { line: number; character: number }) => number | null = offset) {
+  const changes = [];
+  for (const e of edits) {
+    const from = map(state, e.range.start);
+    const to = map(state, e.range.end);
+    if (from === null || to === null) continue;
+    changes.push({ from, to, insert: e.newText });
+  }
+  return changes;
+}
+
+/** Applies a rename's WorkspaceEdit: the open editor through a transaction, other files on disk. */
+async function applyWorkspaceEdit(target: EditorView, ref: DocRef, edit: any): Promise<number> {
+  const byUri = new Map<string, TextEdit[]>();
+  for (const [uri, edits] of Object.entries(edit?.changes ?? {})) byUri.set(uri, edits as TextEdit[]);
+  for (const change of edit?.documentChanges ?? []) {
+    if (change.textDocument && change.edits) byUri.set(change.textDocument.uri, [...(byUri.get(change.textDocument.uri) ?? []), ...change.edits]);
+  }
+  let files = 0;
+  const outside: string[] = [];
+  for (const [uri, edits] of byUri) {
+    const rel = uriRel(uri);
+    if (!rel) { outside.push(uriPath(uri) ?? uri); continue; }
+    files++;
+    if (rel === ref.key && !virtualDocs.has(rel)) {
+      target.dispatch({ changes: applyEdits(target.state, edits), userEvent: "input.rename" });
+    } else if (virtualDocs.has(rel)) {
+      virtualDocs.get(rel)!.apply(edits);
+    } else if (rel === current && !$("editor").hidden) {
+      const { view } = await import("./editor");
+      view.dispatch({ changes: applyEdits(view.state, edits), userEvent: "input.rename" });
+    } else {
+      const before = await invoke<string>("read_file", { root, rel });
+      const state = EditorState.create({ doc: before });
+      const after = state.update({ changes: applyEdits(state, edits) }).state.doc.toString();
+      await invoke("write_file", { root, rel, content: after });
+      pythonSaved(rel, after);
+    }
+  }
+  if (outside.length) log(`[client] rename skipped files outside the project:\n  ${outside.join("\n  ")}`);
+  return files;
+}
+
+function renameAt(target: EditorView, ref: DocRef): boolean {
+  if (!live) {
+    goToDefinition(target, ref, target.state.selection.main.head); // reports why nothing can happen
+    return true;
+  }
+  const pos = target.state.selection.main.head;
+  (async () => {
+    let from = pos;
+    let to = pos;
+    let placeholder = "";
+    if (capabilities.renameProvider?.prepareProvider) {
+      const prepared = await ask("textDocument/prepareRename", docParams(ref, target.state, pos));
+      if (!prepared) {
+        setStatus("Nothing to rename here", "");
+        return;
+      }
+      const range = prepared.range ?? (prepared.start ? prepared : null);
+      if (range) {
+        from = ref.back(target.state, range.start) ?? pos;
+        to = ref.back(target.state, range.end) ?? pos;
+      }
+      placeholder = prepared.placeholder ?? target.state.sliceDoc(from, to);
+    }
+    if (from === to) {
+      const word = target.state.wordAt(pos);
+      if (!word) { setStatus("Nothing to rename here", ""); return; }
+      from = word.from;
+      to = word.to;
+      placeholder ||= target.state.sliceDoc(from, to);
+    }
+    const name = await askName(target, from, placeholder);
+    if (!name || name === placeholder) return;
+    const edit = await ask("textDocument/rename", { ...docParams(ref, target.state, from), newName: name });
+    if (!edit) {
+      setStatus(`Couldn't rename ${placeholder}`, "err");
+      return;
+    }
+    const files = await applyWorkspaceEdit(target, ref, edit);
+    setStatus(`Renamed ${placeholder} to ${name}${files > 1 ? ` in ${files} files` : ""}`, "ok");
+  })();
+  return true;
+}
+
+/** A small field over the symbol for its new name; resolves to null when cancelled. */
+function askName(target: EditorView, at: number, value: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    const box = target.coordsAtPos(at);
+    const input = document.createElement("input");
+    input.className = "cm-lsp-rename";
+    input.value = value;
+    input.spellcheck = false;
+    input.setAttribute("aria-label", `New name for ${value}`);
+    input.style.left = `${box?.left ?? 100}px`;
+    input.style.top = `${(box?.bottom ?? 100) + 4}px`;
+    let done = false;
+    const finish = (result: string | null) => {
+      if (done) return;
+      done = true;
+      input.remove();
+      target.focus();
+      resolve(result);
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); finish(input.value.trim() || null); }
+      if (e.key === "Escape") { e.preventDefault(); finish(null); }
+    });
+    input.addEventListener("blur", () => finish(null));
+    document.body.appendChild(input);
+    input.focus();
+    input.select();
+  });
+}
+
+/** F12 / F2 / Shift+F12 from the menu: the symbol at the cursor of the editor that has focus. */
+export function atCursor(action: "definition" | "rename" | "references") {
+  const focused = document.activeElement?.closest(".cm-editor");
+  const target = (focused && EditorView.findFromDOM(focused as HTMLElement)) || null;
+  const ref = target && refs.get(target);
+  if (!target || !ref) return;
+  const pos = target.state.selection.main.head;
+  if (action === "definition") goToDefinition(target, ref, pos);
+  else if (action === "rename") renameAt(target, ref);
+  else findReferences(target, ref, pos);
+}
+
+/** Which document each editor with language-server features talks about. */
+const refs = new WeakMap<EditorView, DocRef>();
+
 const goKey = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey;
+
+/** Completion aside, everything the server adds to an editor showing `ref`. */
+export function serverFeatures(ref: DocRef): Extension {
+  return [
+    ViewPlugin.define((target) => {
+      refs.set(target, ref);
+      return {};
+    }),
+    pythonHover(ref),
+    signatureHelp(ref),
+    Prec.high(keymap.of([
+      { key: "F12", run: (target) => (goToDefinition(target, ref, target.state.selection.main.head), true) },
+      { key: "Shift-F12", run: (target) => (findReferences(target, ref, target.state.selection.main.head), true) },
+      { key: "F2", run: (target) => renameAt(target, ref) },
+    ])),
+    EditorView.domEventHandlers({
+      mousedown(e, target) {
+        if (e.button !== 0 || !goKey(e) || !live) return false;
+        const pos = target.posAtCoords({ x: e.clientX, y: e.clientY });
+        if (pos === null) return false;
+        e.preventDefault();
+        goToDefinition(target, ref, pos);
+        return true;
+      },
+    }),
+  ];
+}
+
+// ---------- notebooks ----------
+// The server sees an open notebook as one virtual Python file next to it (never written to disk),
+// made of its code cells (cellsource.ts). Positions in a cell are shifted by the cell's first line.
+type Pos = { line: number; character: number };
+
+interface VirtualDoc {
+  /** The notebook the virtual document stands for. */
+  file: string;
+  reveal(p: Pos): void;
+  /** Where a position of the virtual document is shown: cell and 1-based line in it. */
+  locate(p: Pos): { file: string; line: number; cell: number } | null;
+  apply(edits: TextEdit[]): void;
+}
+
+const virtualDocs = new Map<string, VirtualDoc>();
+
+interface OpenNotebook {
+  file: string;
+  key: string;
+  doc: CellDocument;
+  cells: () => CellSource[];
+  views: () => (EditorView | undefined)[];
+}
+
+let notebook: OpenNotebook | null = null;
+
+/** analysis/fit.ipynb → analysis/.fit.scribe-cells.py */
+function cellsKey(rel: string) {
+  const cut = rel.lastIndexOf("/") + 1;
+  return `${rel.slice(0, cut)}.${rel.slice(cut).replace(/\.(py|ipynb)$/, "")}.scribe-cells.py`;
+}
+
+function cellOffset(nb: OpenNotebook, p: Pos): { view: EditorView; at: number; cell: number } | null {
+  const where = cellAt(nb.doc, p.line);
+  const target = where && nb.views()[where.cell];
+  if (!where || !target) return null;
+  return { view: target, at: offset(target.state, { line: where.line, character: p.character }), cell: where.cell };
+}
+
+/** The notebook view was (re)drawn: its cells become the virtual document the server checks. */
+export function notebookShown(rel: string, cells: () => CellSource[], views: () => (EditorView | undefined)[]) {
+  if (notebook && notebook.file !== rel) notebookLeft();
+  if (rel.endsWith(".py")) pythonClosed(rel); // the file as text would report the same problems again
+  const key = cellsKey(rel);
+  const nb: OpenNotebook = { file: rel, key, doc: cellDocument(cells()), cells, views };
+  notebook = nb;
+  virtualDocs.set(key, {
+    file: rel,
+    reveal(p) {
+      const hit = cellOffset(nb, p);
+      if (!hit) return;
+      hit.view.dispatch({ selection: { anchor: hit.at }, effects: EditorView.scrollIntoView(hit.at, { y: "center" }) });
+      hit.view.focus();
+    },
+    locate(p) {
+      const where = cellAt(nb.doc, p.line);
+      return where ? { file: rel, line: where.line + 1, cell: where.cell } : null;
+    },
+    apply(edits) {
+      const byView = new Map<EditorView, { from: number; to: number; insert: string }[]>();
+      for (const e of edits) {
+        const from = cellOffset(nb, e.range.start);
+        const to = cellOffset(nb, e.range.end);
+        if (!from || !to || from.view !== to.view) continue;
+        byView.set(from.view, [...(byView.get(from.view) ?? []), { from: from.at, to: to.at, insert: e.newText }]);
+      }
+      for (const [target, changes] of byView) target.dispatch({ changes, userEvent: "input.rename" });
+    },
+  });
+  wanted.set(key, nb.doc.text);
+  ensureServer();
+  openOnServer(key, nb.doc.text);
+}
+
+/** The notebook view closed: the server forgets its virtual document. */
+export function notebookLeft() {
+  if (!notebook) return;
+  const { key, file } = notebook;
+  notebook = null;
+  virtualDocs.delete(key);
+  pythonClosed(key);
+  setCodeDiagnostics(file, []);
+}
+
+function notebookEdited(index: number, text: string) {
+  if (!notebook) return;
+  const cells = notebook.cells().map((cell, i) => (i === index ? { ...cell, source: text } : cell));
+  notebook.doc = cellDocument(cells);
+  edited(notebook.key, notebook.doc.text);
+}
+
+/** Splits the virtual document's diagnostics over the cells: underlines in each cell, rows in Problems. */
+function showCellDiagnostics(nb: OpenNotebook, found: CodeDiagnostic[]) {
+  const perCell = new Map<number, Diagnostic[]>();
+  const rows: CodeDiagnostic[] = [];
+  for (const d of found) {
+    const start = cellOffset(nb, { line: d.line - 1, character: d.col });
+    if (!start) continue;
+    const end = cellOffset(nb, { line: d.endLine - 1, character: d.endCol });
+    const to = end && end.view === start.view ? Math.max(end.at, start.at) : start.view.state.doc.lineAt(start.at).to;
+    perCell.set(start.cell, [...(perCell.get(start.cell) ?? []), {
+      from: start.at, to, severity: d.severity, message: d.message, source: d.source,
+      markClass: d.unnecessary ? "cm-unnecessary" : undefined,
+    }]);
+    const where = cellAt(nb.doc, d.line - 1)!;
+    const endWhere = cellAt(nb.doc, d.endLine - 1);
+    rows.push({ ...d, line: where.line + 1, endLine: (endWhere?.line ?? where.line) + 1, cell: where.cell });
+  }
+  nb.views().forEach((target, i) => target?.dispatch(setDiagnostics(target.state, perCell.get(i) ?? [])));
+  setCodeDiagnostics(nb.file, rows);
+}
+
+/** Where a notebook cell's positions land in the notebook's virtual document. */
+export function cellRef(index: number): DocRef {
+  const start = () => notebook?.doc.starts[index] ?? 0;
+  return {
+    get key() { return notebook?.key ?? ""; },
+    at(state, pos) {
+      const p = position(state, pos);
+      return { line: p.line + start(), character: p.character };
+    },
+    back(state, p) {
+      const line = p.line - start();
+      return line < 0 || line >= state.doc.lines ? null : offset(state, { line, character: p.character });
+    },
+    reveal(_target, p) {
+      if (!notebook) return false;
+      virtualDocs.get(notebook.key)?.reveal(p);
+      return true;
+    },
+  };
+}
+
+/** Language-server features for one notebook cell; `fallback` completes while no server runs. */
+export function pythonCellFeatures(index: number, fallback: (context: CompletionContext) => CompletionResult | null): Extension {
+  const ref = cellRef(index);
+  return [
+    ViewPlugin.define(() => ({
+      update(u) {
+        if (u.docChanged) notebookEdited(index, u.state.doc.toString());
+      },
+    })),
+    autocompletion({ override: [pythonCompletion(ref, fallback)] }),
+    serverFeatures(ref),
+  ];
+}
 
 // ---------- the editor extension ----------
 /** Language-server features for one .py editor; nothing for other files. */
@@ -563,22 +1028,8 @@ export function pythonLanguageServer(rel: string): Extension {
       },
     };
   });
-  return [
-    sync,
-    autocompletion({ override: [pythonCompletion(rel)] }),
-    pythonHover(rel),
-    Prec.high(keymap.of([{ key: "F12", run: (target) => (goToDefinition(target, rel, target.state.selection.main.head), true) }])),
-    EditorView.domEventHandlers({
-      mousedown(e, target) {
-        if (e.button !== 0 || !goKey(e) || !live) return false;
-        const pos = target.posAtCoords({ x: e.clientX, y: e.clientY });
-        if (pos === null) return false;
-        e.preventDefault();
-        goToDefinition(target, rel, pos);
-        return true;
-      },
-    }),
-  ];
+  const ref = fileRef(rel);
+  return [sync, autocompletion({ override: [pythonCompletion(ref)] }), serverFeatures(ref)];
 }
 
 // ---------- settings ----------

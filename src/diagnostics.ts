@@ -14,6 +14,8 @@ export interface Problem {
   col?: number;
   /** Set for problems from the language server rather than a compile: its name and rule. */
   source?: string;
+  /** In a notebook: the cell, with `line` counted inside it. */
+  cell?: number;
 }
 
 // `./main.tex:12: Undefined control sequence.` (latexmk -file-line-error)

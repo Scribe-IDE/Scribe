@@ -1709,6 +1709,8 @@ body.resizing #layout > :not(.splitter) { pointer-events: none; }
   -webkit-user-select: text;
 }
 
+.problem.reference .problem-icon { color: var(--muted); }
+.problem-code { font: 12px var(--font-mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .problem-group { padding: 10px 8px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
 
 /* Python language server: hover cards and unused code */
@@ -1719,6 +1721,18 @@ body.resizing #layout > :not(.splitter) { pointer-events: none; }
 .cm-lsp-hover > :last-child { margin-bottom: 0; }
 .cm-lsp-doc { max-width: 420px; max-height: 40vh; overflow: auto; padding: 6px 10px; font-size: 12px; line-height: 1.5; }
 .cm-lsp-doc pre { white-space: pre-wrap; font: 12px/1.5 var(--font-mono); margin: 4px 0; }
+.cm-lsp-signature { padding: 6px 10px; max-width: min(620px, 60vw); font-size: 12px; line-height: 1.5; }
+.cm-lsp-signature > code { font: 12px/1.5 var(--font-mono); white-space: pre-wrap; }
+.cm-lsp-signature strong { color: var(--accent); font-weight: 600; }
+.cm-lsp-signature-doc { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); color: var(--muted); max-height: 30vh; overflow: auto; }
+.cm-lsp-signature-doc p { margin: 2px 0; }
+.cm-lsp-signature-doc pre { white-space: pre-wrap; font: 12px/1.5 var(--font-mono); margin: 4px 0; }
+.cm-lsp-rename {
+  position: fixed; z-index: 1000; min-width: 180px; padding: 3px 8px;
+  font: 13px var(--font-mono); color: var(--fg); background: var(--raised);
+  border: 1px solid var(--accent); border-radius: var(--r-sm); outline: none;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.3);
+}
 .cm-unnecessary { opacity: 0.55; text-decoration: none !important; background: none !important; }
 .cm-lsp-link { text-decoration: underline; cursor: pointer; }
 

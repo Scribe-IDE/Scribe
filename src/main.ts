@@ -19,7 +19,7 @@ import { $, baseName, current, isMac, localKeys, logEl, logPanel, mainFile, PAGE
 import { view } from "./editor";
 import { sizes, togglePane } from "./layout";
 import { activeCell, cellRunners, isNotebook, restartKernel } from "./notebook";
-import { definitionAtCursor, installLanguageServer, restartLanguageServer, showPythonOutput } from "./lsp";
+import { atCursor, installLanguageServer, restartLanguageServer, showPythonOutput } from "./lsp";
 import { closeProject, listFiles, openFile, openFolder, openProject } from "./project";
 import { canShowInPdf, focusPdfFind, goToSelectionSource, hasPdf, hasPdfSelection, lastPdf, rerenderPdfSoon, showInPdf, zoomPdf } from "./preview";
 import { refreshEditors, setCompileOnSave, setCompileOnType, settings, toggleSettings, updateSettings, zoom } from "./settings";
@@ -53,6 +53,9 @@ import { renderProblemCount } from "./statusbar";
 import { closeTab, openTabs } from "./tabs";
 import { canRunFile, runFile, shellAlive, showTerminal, stopTerminal, termPanel } from "./terminal";
 import { getRecent, importProject, installLatex, newProject, renderRecent, renderSetup, renderShortcuts, setRecent, startTypewriter } from "./welcome";
+
+/** A Python file or notebook is open, so the language server's commands apply. */
+const pythonOpen = () => !!current && /\.(py|ipynb)$/.test(current);
 
 // ---------- log ----------
 function toggleLog() {
@@ -220,11 +223,9 @@ register(
   { id: "build.restartLsp", group: "Build", title: "Restart Python Language Server", enabled: hasProject, run: restartLanguageServer },
   { id: "build.installLsp", group: "Build", title: "Install Python Language Server (BasedPyright)…", run: installLanguageServer },
   { id: "view.pythonOutput", group: "View", title: "Show Python Language Server Output", enabled: hasProject, run: showPythonOutput },
-  {
-    id: "edit.definition", group: "Edit", title: "Go to Definition", keys: "F12", passive: true,
-    enabled: () => !!current?.endsWith(".py") && !$("editor").hidden,
-    run: () => definitionAtCursor(view),
-  },
+  { id: "edit.definition", group: "Edit", title: "Go to Definition", keys: "F12", passive: true, enabled: pythonOpen, run: () => atCursor("definition") },
+  { id: "edit.references", group: "Edit", title: "Find References", keys: "Shift-F12", passive: true, enabled: pythonOpen, run: () => atCursor("references") },
+  { id: "edit.rename", group: "Edit", title: "Rename Symbol", keys: "F2", passive: true, enabled: pythonOpen, run: () => atCursor("rename") },
   { id: "build.runFile", group: "Build", title: "Run Python File", keys: "Mod-r", enabled: canRunFile, run: runFile },
   { id: "build.stop", group: "Build", title: "Interrupt Terminal (Ctrl+C)", enabled: () => shellAlive, run: stopTerminal },
   {
@@ -383,7 +384,8 @@ createMenubar($("menubar"), [
     entries: [
       "edit.undo", "edit.redo", "-",
       "edit.cut", "edit.copy", "edit.paste", "edit.selectAll", "-",
-      "edit.find", "edit.findInProject", "edit.comment", "edit.definition", "-",
+      "edit.find", "edit.findInProject", "edit.comment", "-",
+      "edit.definition", "edit.references", "edit.rename", "-",
       "edit.ai", "edit.copyLatex", "edit.snippets",
     ],
   },

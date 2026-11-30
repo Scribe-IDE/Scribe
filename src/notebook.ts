@@ -13,6 +13,7 @@ import { $, current, dirty, ICON_CLOSE, ICON_PLAY, mainFile, root, setDirty, set
 import { editorPrefs, editorTheme, floatingTooltips, gruvbox, numberGutter, view, vimKeys } from "./editor";
 import { openFile, save, setMainView } from "./project";
 import { renderMarkdown } from "./markdown";
+import { notebookLeft, notebookShown, pythonCellFeatures } from "./lsp";
 import { reportCursor } from "./statusbar";
 import { CellResult, IpynbCell, IpynbDoc, NotebookCell, NotebookInfo } from "./types";
 
@@ -29,6 +30,7 @@ export const isNotebook = () => notebookMode && nbCells.length > 0;
 
 /** Forget the open notebook (another kind of file, or nothing, is being shown). */
 export function leaveNotebook() {
+  notebookLeft();
   notebookMode = false;
   nbDoc = null;
   nbCells = [];
@@ -248,6 +250,7 @@ export function makeCellEditor(cell: NotebookCell, index: number, card: HTMLElem
         floatingTooltips,
         python(),
         pythonLanguage.data.of({ autocomplete: notebookCompletion }),
+        pythonCellFeatures(index, notebookCompletion), // completion, hover, F12, F2 from the language server
         syntaxHighlighting(gruvbox),
         autocompletion(),
         closeBrackets(),
@@ -428,6 +431,18 @@ export function renderNotebookCells() {
   });
 
   nb.replaceChildren(frag);
+  if (current) notebookShown(current, () => nbCells, () => cellViews);
+}
+
+/** Opens notebook `rel` if needed and puts the cursor in cell `index` at `line` (1-based). */
+export async function revealCell(rel: string, index: number, line: number, col = 0) {
+  if (current !== rel) await openFile(rel);
+  const cellView = cellViews[index];
+  if (!cellView) return;
+  const target = cellView.state.doc.line(Math.min(Math.max(line, 1), cellView.state.doc.lines));
+  const at = Math.min(target.from + col, target.to);
+  cellView.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+  cellView.focus();
 }
 
 // Where a figure is pulled into a .tex source: \nbfig{id}, or a direct \includegraphics of its PDF.

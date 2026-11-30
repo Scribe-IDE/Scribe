@@ -5,6 +5,7 @@ import { $, current, logEl, logPanel, setLogView } from "./core";
 import { Problem } from "./diagnostics";
 import { view } from "./editor";
 import { ICONS } from "./icons";
+import { revealCell } from "./notebook";
 import { revealLine } from "./project";
 import { renderProblemCount } from "./statusbar";
 import { aiReady } from "./ai";
@@ -21,10 +22,16 @@ export interface CodeDiagnostic {
   source: string;
   /** Unused code: drawn faded rather than underlined. */
   unnecessary?: boolean;
+  /** In a notebook: the cell, with `line` counted inside it. */
+  cell?: number;
 }
+
+/** One place a symbol is used, from Find References. */
+export interface Reference { file: string; line: number; col: number; text: string; cell?: number; }
 
 let problems: Problem[] = [];
 let listTitle = "Compile";
+let references: { title: string; found: Reference[] } | null = null;
 const codeDiagnostics = new Map<string, CodeDiagnostic[]>();
 
 /** Errors and warnings from the language server, as rows of the problem list. */
@@ -33,7 +40,7 @@ function codeProblems(): Problem[] {
   for (const [file, found] of [...codeDiagnostics].sort(([a], [b]) => a.localeCompare(b))) {
     for (const d of found) {
       if (d.severity !== "error" && d.severity !== "warning") continue;
-      rows.push({ file, line: d.line, col: d.col, message: d.message, severity: d.severity, source: d.source });
+      rows.push({ file, line: d.line, col: d.col, message: d.message, severity: d.severity, source: d.source, cell: d.cell });
     }
   }
   return rows;
@@ -70,7 +77,7 @@ function problemRow(problem: Problem): HTMLElement {
   }
   const where = document.createElement("span");
   where.className = "problem-where";
-  where.textContent = problem.line ? `${problem.file}:${problem.line}` : problem.file;
+  where.textContent = placeText(problem);
   row.append(icon, text, where);
   // the model's fix for a compile error, reviewed before it goes in
   if (problem.severity === "error" && problem.line && !problem.source && aiReady()) {
@@ -86,13 +93,55 @@ function problemRow(problem: Problem): HTMLElement {
     row.append(fix);
   }
   row.title = `${problem.message}${note ? `\n${note}` : ""}\n${where.textContent}`;
-  row.onclick = () => revealLine(problem.file, problem.line, problem.col);
+  row.onclick = () => reveal(problem);
+  return row;
+}
+
+/** "fit.py:12", or "fit.ipynb · cell 3, line 2" in a notebook. */
+function placeText(at: { file: string; line: number; cell?: number }) {
+  if (at.cell !== undefined) return `${at.file} · cell ${at.cell + 1}, line ${at.line}`;
+  return at.line ? `${at.file}:${at.line}` : at.file;
+}
+
+function reveal(at: { file: string; line: number; col?: number; cell?: number }) {
+  if (at.cell !== undefined) revealCell(at.file, at.cell, at.line, at.col);
+  else revealLine(at.file, at.line, at.col);
+}
+
+function referenceRow(ref: Reference): HTMLElement {
+  const row = document.createElement("button");
+  row.className = "problem reference";
+  const icon = document.createElement("span");
+  icon.className = "problem-icon";
+  icon.innerHTML = ICONS.page;
+  const text = document.createElement("span");
+  text.className = "problem-text problem-code";
+  text.textContent = ref.text.trim();
+  const where = document.createElement("span");
+  where.className = "problem-where";
+  where.textContent = placeText(ref);
+  row.append(icon, text, where);
+  row.title = placeText(ref);
+  row.onclick = () => reveal(ref);
   return row;
 }
 
 function renderProblems() {
   const code = codeProblems();
   const frag = document.createDocumentFragment();
+  if (references) {
+    const head = document.createElement("div");
+    head.className = "problem-group";
+    head.textContent = `${references.title} (${references.found.length})`;
+    frag.appendChild(head);
+    for (const ref of references.found) frag.appendChild(referenceRow(ref));
+    if (problems.length || code.length) {
+      const rest = document.createElement("div");
+      rest.className = "problem-group";
+      rest.textContent = "Problems";
+      frag.appendChild(rest);
+    }
+  }
   for (const problem of problems) frag.appendChild(problemRow(problem));
   if (code.length) {
     const head = document.createElement("div");
@@ -101,7 +150,7 @@ function renderProblems() {
     frag.appendChild(head);
     for (const problem of code) frag.appendChild(problemRow(problem));
   }
-  if (!problems.length && !code.length) {
+  if (!problems.length && !code.length && !references) {
     const none = document.createElement("div");
     none.className = "empty";
     none.textContent = listTitle === "Compile" ? "No problems found in the last compile or in open Python files." : "Nothing to fix.";
@@ -116,6 +165,7 @@ function renderProblems() {
 /** Replaces the compile problems. `log` is the raw compiler output, kept behind the Output tab. */
 export function setProblems(next: Problem[], log: string, visible: boolean, title = "Compile") {
   problems = next;
+  references = null;
   listTitle = title;
   logEl.textContent = log;
   renderProblems();
@@ -129,9 +179,18 @@ export function setProblems(next: Problem[], log: string, visible: boolean, titl
 /** Forgets everything: compile problems and the language server's diagnostics. */
 export function clearProblems() {
   problems = [];
+  references = null;
   codeDiagnostics.clear();
   renderProblems();
   markProblemsInEditor();
+}
+
+/** Shows Find References' results at the top of the Problems tab, and opens it. */
+export function setReferences(title: string, found: Reference[]) {
+  references = { title, found };
+  renderProblems();
+  setLogView("problems");
+  logPanel.hidden = false;
 }
 
 /** The language server's latest diagnostics for one file (an empty list clears it). */
@@ -170,6 +229,7 @@ export function markProblemsInEditor() {
     return Math.min(target.from + Math.max(col, 0), target.to);
   };
   for (const d of (current && codeDiagnostics.get(current)) || []) {
+    if (d.cell !== undefined) continue; // drawn in the notebook's cells instead
     const from = at(d.line, d.col);
     marks.push({
       from,
