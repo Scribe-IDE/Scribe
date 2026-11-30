@@ -2,7 +2,7 @@
 // .scribe/history), compiled by latexdiff into build/diff/; and a letter answering the reviewers,
 // with the changed text quoted from that PDF.
 import { invoke } from "@tauri-apps/api/core";
-import { $, baseName, mainFile, root, setStatus, showLog } from "./core";
+import { $, baseName, mainFile, root, setStatus, showLog, describeError } from "./core";
 import { openPalette, type PaletteItem } from "./palette";
 import { openFile } from "./project";
 import { pdfSelection, renderPdf } from "./preview";
@@ -28,7 +28,9 @@ async function compare(base: { git?: string; history?: number }, label: string) 
     $("pdf-diff").hidden = false;
     setStatus("");
   } catch (e) {
-    setStatus(String(e), "err");
+    const why = describeError(e);
+    setStatus(why.message, "err");
+    if (why.hint) showLog("Compare", why.text);
   }
 }
 

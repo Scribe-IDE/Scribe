@@ -311,6 +311,16 @@
       <span>Compile as you type</span>
       <input id="setting-compile-on-type" type="checkbox" role="switch" />
     </label>
+    <label class="settings-row" title="Automatic uses Tectonic, or latexmk with pdflatex when Tectonic isn't installed. The others need TeX Live, MacTeX or MiKTeX.">
+      <span>Engine</span>
+      <select id="setting-engine">
+        <option value="auto">Automatic</option>
+        <option value="tectonic">Tectonic</option>
+        <option value="pdflatex">pdfLaTeX</option>
+        <option value="xelatex">XeLaTeX</option>
+        <option value="lualatex">LuaLaTeX</option>
+      </select>
+    </label>
     <h3 class="settings-group">Python</h3>
     <label class="settings-row" title="Completion, hover cards, go to definition (F12 or ⌘-click) and problems as you type in .py files">
       <span>Language server</span>

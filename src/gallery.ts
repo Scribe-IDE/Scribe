@@ -2,7 +2,7 @@
 // date, and whether the paper uses it.
 import { invoke } from "@tauri-apps/api/core";
 import * as pdfjs from "pdfjs-dist";
-import { $, baseName, mainFile, root, setStatus, showLog } from "./core";
+import { $, baseName, mainFile, root, setStatus, showLog, describeError } from "./core";
 import { view } from "./editor";
 import { ICONS } from "./icons";
 import { insertFigureIntoPaper } from "./notebook";
@@ -144,7 +144,7 @@ async function rerun(notebook: string, button: HTMLButtonElement) {
       setStatus(`${notebook} failed`, "err");
     }
   } catch (e) {
-    showLog(`Notebook log: ${notebook}`, String(e));
+    showLog(`Notebook log: ${notebook}`, describeError(e).text);
     setStatus(`Couldn't run ${notebook}`, "err");
   }
   refreshFiles();

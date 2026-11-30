@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { formatKeys, getCommand } from "./commands";
 import { ICONS } from "./icons";
-import { $, appEl, baseName, setStatus, welcomeEl } from "./core";
+import { $, appEl, baseName, setStatus, welcomeEl, describeError } from "./core";
 import { openPalette, promptInput } from "./palette";
 import { profile } from "./profile";
 import { openProject } from "./project";
@@ -278,7 +278,7 @@ export async function installLatex() {
     const version = await invoke<string>("install_tectonic");
     setStatus(`Installed ${version}. The first compile downloads the LaTeX packages the paper uses, so it takes a minute.`, "ok");
   } catch (e) {
-    setStatus(String(e), "err");
+    setStatus(describeError(e).message, "err");
   } finally {
     installing = false;
     renderSetup();

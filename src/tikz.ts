@@ -4,7 +4,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { EditorView } from "@codemirror/view";
 import * as pdfjs from "pdfjs-dist";
-import { clamp, current, insideProject, mainFile, root, setStatus, showLog } from "./core";
+import { clamp, current, insideProject, mainFile, root, setStatus, showLog, describeError } from "./core";
 import { explain, parseLog } from "./diagnostics";
 import { openPalette, promptInput } from "./palette";
 import { refreshFiles } from "./sidebar";
@@ -346,7 +346,8 @@ async function compileNow() {
       note(first ? first.message : "The picture didn't compile.", "err", line, `${first?.hint ?? "See the log for details."}${kept}`);
     }
   } catch (e) {
-    note(String(e), "err");
+    const why = describeError(e);
+    note(why.message, "err", undefined, why.hint || undefined);
   } finally {
     running = false;
     if (again) {

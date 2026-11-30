@@ -35,10 +35,18 @@ export interface Settings {
   density: "comfortable" | "compact";
   /** Typing and deleting are marked with \added and \deleted. */
   trackChanges: boolean;
+  /** The LaTeX engine; lib.rs reads it from .scribe/settings.json when it compiles. */
+  engine: TexEngine;
+  /** The project's Python interpreter; "" finds one (.venv, venv, conda, PATH). Read by lib.rs too. */
+  python: string;
 }
+
+export type TexEngine = "auto" | "tectonic" | "pdflatex" | "xelatex" | "lualatex";
+const ENGINES: TexEngine[] = ["auto", "tectonic", "pdflatex", "xelatex", "lualatex"];
 
 export const DEFAULT_SETTINGS: Settings = {
   fontSize: 13, order: {}, compileOnSave: false, compileOnType: false, vim: false, lineNumbers: "absolute", cellLineNumbers: false, spellCheck: true, mathPreview: true, density: "comfortable", trackChanges: false,
+  engine: "auto", python: "",
 };
 export const FONT_MIN = 10;
 export const FONT_MAX = 24;
@@ -79,6 +87,8 @@ export async function loadSettings() {
     settings.mathPreview = parsed.mathPreview !== false;
     if (parsed.density === "compact") settings.density = "compact";
     settings.trackChanges = parsed.trackChanges === true;
+    if (ENGINES.includes(parsed.engine)) settings.engine = parsed.engine;
+    if (typeof parsed.python === "string") settings.python = parsed.python;
   } catch {}
   applySettings();
 }
@@ -96,6 +106,7 @@ export function applySettings() {
   $<HTMLSelectElement>("setting-fontsize").value = String(settings.fontSize);
   $<HTMLInputElement>("setting-compile-on-save").checked = settings.compileOnSave;
   $<HTMLInputElement>("setting-compile-on-type").checked = settings.compileOnType;
+  $<HTMLSelectElement>("setting-engine").value = settings.engine;
   $<HTMLInputElement>("setting-vim").checked = settings.vim;
   $<HTMLSelectElement>("setting-line-numbers").value = settings.lineNumbers;
   $<HTMLInputElement>("setting-cell-numbers").checked = settings.cellLineNumbers;
@@ -174,6 +185,10 @@ export function setCompileOnSave(on: boolean) {
   applySettings();
   saveSettings();
 }
+
+$("setting-engine").addEventListener("change", (e) => {
+  updateSettings({ engine: (e.target as HTMLSelectElement).value as TexEngine });
+});
 
 $("setting-compile-on-save").addEventListener("change", (e) => {
   setCompileOnSave((e.target as HTMLInputElement).checked);

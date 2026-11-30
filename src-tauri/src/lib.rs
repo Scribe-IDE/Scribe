@@ -416,54 +416,192 @@ fn has(bin: &str) -> bool {
     tool_command(bin).arg("--version").output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-/// Compile with Tectonic if installed (self-contained, fetches packages on
-/// demand), otherwise fall back to latexmk + a system TeX distribution.
+/// An error the user can act on, for the page: what went wrong and what to do about it. The page
+/// reads it with `describeError` (core.ts); `code` lets it react (offer to install LaTeX, say).
+fn user_error(code: &str, message: impl Into<String>, hint: impl Into<String>) -> String {
+    serde_json::json!({ "code": code, "message": message.into(), "hint": hint.into() }).to_string()
+}
+
+/// Which TeX programs are installed, found once and kept: compiling no longer starts every
+/// candidate with --version first. `install_tectonic` clears it.
+static TEX_FOUND: Mutex<Option<std::collections::HashMap<&'static str, bool>>> = Mutex::new(None);
+
+const TEX_PROGRAMS: [&str; 7] = ["tectonic", "latexmk", "pdflatex", "xelatex", "lualatex", "bibtex", "biber"];
+
+fn has_tex(program: &'static str) -> bool {
+    let mut found = TEX_FOUND.lock().unwrap_or_else(|e| e.into_inner());
+    let map = found.get_or_insert_with(Default::default);
+    *map.entry(program).or_insert_with(|| has(program))
+}
+
+fn forget_tex_programs() {
+    *TEX_FOUND.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The LaTeX engines a project can choose (project setting `engine`).
+const ENGINES: [&str; 5] = ["auto", "tectonic", "pdflatex", "xelatex", "lualatex"];
+
+/// The project's engine setting from .scribe/settings.json; "auto" when unset or unknown.
+fn project_engine(root_dir: &Path) -> &'static str {
+    let saved = std::fs::read_to_string(root_dir.join(".scribe/settings.json")).ok();
+    let value = saved.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let engine = value.as_ref().and_then(|v| v.get("engine")).and_then(|e| e.as_str()).unwrap_or("auto");
+    ENGINES.into_iter().find(|e| *e == engine).unwrap_or("auto")
+}
+
+/// Compiles the paper with the project's engine (Tectonic, else latexmk, when it is "auto").
 fn compile_blocking(root: &str, main: &str) -> Result<CompileResult, String> {
     let main_path = resolve(root, main)?;
     if !main_path.is_file() {
-        return Err(format!("main file not found: {main}"));
+        return Err(user_error(
+            "no-main",
+            format!("Can't find {main} in this project."),
+            "Open the paper's .tex file (the one with \\documentclass) to make it the paper, then compile again.",
+        ));
     }
-    let root_dir = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
+    let root_dir = Path::new(root).canonicalize().map_err(|e| format!("Can't open the project folder {root}: {e}"))?;
     run_tex(&root_dir, main, BUILD_DIR, true)
 }
 
-/// Runs TeX on `input` (relative to the project) from the project folder, writing into `outdir`.
-fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<CompileResult, String> {
-    std::fs::create_dir_all(root_dir.join(outdir)).map_err(|e| e.to_string())?;
+/// How a compile will run.
+enum TexRun {
+    Tectonic,
+    /// latexmk with -pdf, -xelatex or -lualatex: it runs BibTeX or Biber and repeats as needed.
+    Latexmk(&'static str),
+    /// The engine alone, with BibTeX or Biber and reruns done here.
+    Direct(&'static str),
+}
 
-    let (engine, mut cmd) = if has("tectonic") {
-        let mut c = tool_command("tectonic");
-        c.args(["-X", "compile", input, "--outdir", outdir, "--keep-logs"]);
-        if synctex {
-            c.arg("--synctex");
+fn tex_run(engine: &'static str) -> Result<TexRun, String> {
+    let latexmk_flag = |e: &str| match e {
+        "xelatex" => "-xelatex",
+        "lualatex" => "-lualatex",
+        _ => "-pdf",
+    };
+    match engine {
+        "auto" if has_tex("tectonic") => Ok(TexRun::Tectonic),
+        "auto" if has_tex("latexmk") => Ok(TexRun::Latexmk("-pdf")),
+        "auto" if has_tex("pdflatex") => Ok(TexRun::Direct("pdflatex")),
+        "auto" => Err(user_error(
+            "no-tex",
+            "No LaTeX found on this computer.",
+            "Build > Install LaTeX sets up Tectonic (about 20 MB). Or install TeX Live (MacTeX on a Mac, MiKTeX on Windows), which includes pdflatex and latexmk.",
+        )),
+        "tectonic" if has_tex("tectonic") => Ok(TexRun::Tectonic),
+        "tectonic" => Err(user_error(
+            "no-tex",
+            "This project compiles with Tectonic, and Tectonic isn't installed.",
+            "Build > Install LaTeX sets it up, or choose another engine in Settings > Build.",
+        )),
+        _ if has_tex("latexmk") && has_tex(engine) => Ok(TexRun::Latexmk(latexmk_flag(engine))),
+        _ if has_tex(engine) => Ok(TexRun::Direct(engine)),
+        _ => Err(user_error(
+            "engine-missing",
+            format!("This project compiles with {engine}, and {engine} isn't installed."),
+            format!("{engine} comes with TeX Live (MacTeX on a Mac, MiKTeX on Windows). Or choose Automatic in Settings > Build to compile with Tectonic."),
+        )),
+    }
+}
+
+/// Runs TeX on `input` (relative to the project) from the project folder, writing into `outdir`,
+/// with the project's engine.
+fn run_tex(root_dir: &Path, input: &str, outdir: &str, synctex: bool) -> Result<CompileResult, String> {
+    std::fs::create_dir_all(root_dir.join(outdir)).map_err(|e| format!("Can't create the {outdir} folder in the project: {e}"))?;
+    let stem = Path::new(input).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let pdf_rel = format!("{outdir}/{stem}.pdf");
+
+    let (engine, ok, log) = match tex_run(project_engine(root_dir))? {
+        TexRun::Tectonic => {
+            let mut c = tool_command("tectonic");
+            c.args(["-X", "compile", input, "--outdir", outdir, "--keep-logs"]);
+            if synctex {
+                c.arg("--synctex");
+            }
+            let (ok, log) = run_logged(c.current_dir(root_dir), "tectonic")?;
+            ("tectonic".to_string(), ok, log)
         }
-        ("tectonic", c)
-    } else if has("latexmk") {
-        let mut c = tool_command("latexmk");
-        c.args(["-pdf", "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", &format!("-outdir={outdir}")]);
+        TexRun::Latexmk(flag) => {
+            let mut c = tool_command("latexmk");
+            c.args([flag, "-interaction=nonstopmode", "-halt-on-error", "-file-line-error", &format!("-outdir={outdir}")]);
+            if synctex {
+                c.arg("-synctex=1");
+            }
+            c.arg(input);
+            let (ok, log) = run_logged(c.current_dir(root_dir), "latexmk")?;
+            let name = match flag { "-xelatex" => "latexmk (xelatex)", "-lualatex" => "latexmk (lualatex)", _ => "latexmk (pdflatex)" };
+            (name.to_string(), ok, log)
+        }
+        TexRun::Direct(engine) => {
+            let (ok, log) = run_direct(root_dir, engine, input, outdir, &stem, synctex)?;
+            (engine.to_string(), ok, log)
+        }
+    };
+
+    let pdf_exists = root_dir.join(&pdf_rel).is_file();
+    let mut log = log;
+    if ok && !pdf_exists {
+        log.push_str(&format!("\n\n[Scribe] {engine} finished without errors but made no PDF at {pdf_rel}. Does the document have any pages (\\begin{{document}} … \\end{{document}} with something in it)?\n"));
+    }
+    Ok(CompileResult { ok: ok && pdf_exists, engine, log, pdf: pdf_exists.then_some(pdf_rel) })
+}
+
+/// Runs a TeX program; its output, stdout then stderr.
+fn run_logged(cmd: &mut Command, program: &str) -> Result<(bool, String), String> {
+    let out = cmd.output().map_err(|e| user_error(
+        "engine-missing",
+        format!("Couldn't start {program}: {e}"),
+        "It may have been moved or uninstalled since Scribe started. Restart Scribe, or choose another engine in Settings > Build.",
+    ))?;
+    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&out.stderr));
+    Ok((out.status.success(), log))
+}
+
+/// pdflatex, xelatex or lualatex without latexmk: one run, BibTeX or Biber when the .aux asks
+/// for a bibliography, then two more runs so citations and references settle.
+fn run_direct(root_dir: &Path, engine: &str, input: &str, outdir: &str, stem: &str, synctex: bool) -> Result<(bool, String), String> {
+    let pass = |log: &mut String, n: usize| -> Result<bool, String> {
+        let mut c = tool_command(engine);
+        c.args(["-interaction=nonstopmode", "-halt-on-error", "-file-line-error", &format!("-output-directory={outdir}")]);
         if synctex {
             c.arg("-synctex=1");
         }
-        c.arg(input);
-        ("latexmk", c)
-    } else {
-        return Err("No TeX engine found. Install Tectonic (recommended) or TeX Live with latexmk.".into());
+        c.arg(input).current_dir(root_dir);
+        log.push_str(&format!("==> {engine}, run {n}\n"));
+        let (ok, out) = run_logged(&mut c, engine)?;
+        log.push_str(&out);
+        Ok(ok)
     };
-
-    let out = cmd.current_dir(root_dir).output().map_err(|e| format!("{engine}: {e}"))?;
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
-    log.push_str(&String::from_utf8_lossy(&out.stderr));
-
-    let stem = Path::new(input).file_stem().unwrap_or_default().to_string_lossy();
-    let pdf_rel = format!("{outdir}/{stem}.pdf");
-    let pdf_exists = root_dir.join(&pdf_rel).is_file();
-
-    Ok(CompileResult {
-        ok: out.status.success() && pdf_exists,
-        engine: engine.into(),
-        log,
-        pdf: pdf_exists.then_some(pdf_rel),
-    })
+    let mut log = String::new();
+    if !pass(&mut log, 1)? {
+        return Ok((false, log));
+    }
+    let aux = std::fs::read_to_string(root_dir.join(outdir).join(format!("{stem}.aux"))).unwrap_or_default();
+    let biber = root_dir.join(outdir).join(format!("{stem}.bcf")).is_file();
+    let bib = if biber { Some("biber") } else if aux.contains("\\bibdata") { Some("bibtex") } else { None };
+    if let Some(tool) = bib {
+        let mut c = tool_command(tool);
+        if tool == "biber" {
+            c.args(["--input-directory", outdir, "--output-directory", outdir, stem]);
+        } else {
+            c.arg(format!("{outdir}/{stem}"));
+        }
+        log.push_str(&format!("\n==> {tool}\n"));
+        match c.current_dir(root_dir).output() {
+            Ok(out) => {
+                log.push_str(&String::from_utf8_lossy(&out.stdout));
+                log.push_str(&String::from_utf8_lossy(&out.stderr));
+            }
+            Err(e) => log.push_str(&format!("[Scribe] Couldn't run {tool} ({e}), so citations will show as ?. It comes with TeX Live.\n")),
+        }
+    }
+    for n in 2..=3 {
+        log.push('\n');
+        if !pass(&mut log, n)? {
+            return Ok((false, log));
+        }
+    }
+    Ok((true, log))
 }
 
 /// Where the TikZ preview is compiled, inside the build folder.
@@ -1159,7 +1297,17 @@ fn git(root_dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
         .current_dir(root_dir)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
-        .map_err(|e| format!("git: {e}"))
+        .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound {
+            user_error("no-git", "git isn't installed, or Scribe can't find it.", if cfg!(target_os = "macos") {
+                "Install the Xcode command line tools (xcode-select --install in Terminal), then restart Scribe."
+            } else if cfg!(windows) {
+                "Install Git for Windows from git-scm.com, then restart Scribe."
+            } else {
+                "Install git with your package manager (sudo apt install git, say), then restart Scribe."
+            })
+        } else {
+            format!("Couldn't run git: {e}")
+        })
 }
 
 fn git_text(root_dir: &Path, args: &[&str]) -> Option<String> {
@@ -1885,13 +2033,22 @@ struct Citation {
 
 fn http_get(url: &str, accept: Option<&str>) -> Result<String, String> {
     let mut cmd = tool_command("curl");
-    cmd.args(["-sL", "--max-time", "20"]);
+    cmd.args(["-sSfL", "--max-time", "20"]);
     if let Some(accept) = accept {
         cmd.args(["-H", &format!("Accept: {accept}")]);
     }
     let out = cmd.arg(url).output().map_err(|e| format!("couldn't reach the network: {e}"))?;
     if !out.status.success() {
-        return Err("Couldn't reach the server. Check the internet connection.".into());
+        // curl exits 22 for an HTTP error (-f): the server answered, but refused
+        let refused = out.status.code() == Some(22);
+        let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if refused && url.contains("api.github.com") {
+            format!("GitHub refused the request ({detail}). It limits how often one computer can ask; try again in an hour.")
+        } else if refused {
+            format!("The server refused the request: {detail}")
+        } else {
+            format!("Couldn't reach {}. Check the internet connection. ({detail})", url.split('/').nth(2).unwrap_or(url))
+        });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -2355,7 +2512,8 @@ fn install_tectonic_into(dir: &Path) -> Result<String, String> {
 async fn install_tectonic() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let version = install_tectonic_into(&tools_dir())?;
-        add_tools_dir_to_path();
+        // tools_dir() has been on PATH since startup (add_tools_dir_to_path), so nothing to set
+        forget_tex_programs();
         Ok(version)
     })
     .await
@@ -2484,16 +2642,17 @@ fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 #[derive(Serialize)]
 struct Tools {
-    /// The LaTeX engine that compile will use, if any.
+    /// The LaTeX engine that compile will use by default, if any.
     tex: Option<String>,
+    /// Every TeX program found: engines, latexmk, bibtex, biber.
+    engines: Vec<String>,
     python: Option<String>,
 }
 
 fn find_tools() -> Tools {
-    Tools {
-        tex: ["tectonic", "latexmk"].into_iter().find(|bin| has(bin)).map(String::from),
-        python: find_python().ok(),
-    }
+    let engines: Vec<String> = TEX_PROGRAMS.into_iter().filter(|p| has_tex(p)).map(String::from).collect();
+    let tex = ["tectonic", "latexmk", "pdflatex"].into_iter().find(|p| engines.iter().any(|e| e == p)).map(String::from);
+    Tools { tex, engines, python: find_python().ok() }
 }
 
 /// What the welcome screen needs to say whether compiling and notebooks will work here.
@@ -2800,6 +2959,79 @@ mod tests {
         let diff = std::fs::read_to_string(dir.join("build/diff/diff.tex")).unwrap();
         assert!(diff.contains("\\DIFadd"), "the change in the \\input file isn't marked");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A small paper with one citation, in a fresh folder, set to compile with `engine`.
+    fn cited_paper(name: &str, engine: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("scribe-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".scribe")).unwrap();
+        std::fs::write(dir.join(".scribe/settings.json"), format!(r#"{{"engine":"{engine}"}}"#)).unwrap();
+        std::fs::write(dir.join("refs.bib"), "@book{knuth, author={Donald Knuth}, title={The TeXbook}, year={1984}, publisher={AW}}\n").unwrap();
+        std::fs::write(dir.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nSee~\\cite{knuth}.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n").unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_the_engine_setting() {
+        let dir = cited_paper("engine-setting", "xelatex");
+        assert_eq!(project_engine(&dir), "xelatex");
+        std::fs::write(dir.join(".scribe/settings.json"), r#"{"engine":"made-up"}"#).unwrap();
+        assert_eq!(project_engine(&dir), "auto");
+        std::fs::remove_dir_all(dir.join(".scribe")).unwrap();
+        assert_eq!(project_engine(&dir), "auto");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn user_errors_are_json_for_the_page() {
+        let e: serde_json::Value = serde_json::from_str(&user_error("no-tex", "No LaTeX.", "Install it.")).unwrap();
+        assert_eq!(e["code"], "no-tex");
+        assert_eq!(e["message"], "No LaTeX.");
+        assert_eq!(e["hint"], "Install it.");
+    }
+
+    #[test]
+    fn compiles_with_each_chosen_engine() {
+        for engine in ["pdflatex", "xelatex", "lualatex"] {
+            if !has(engine) || !has("bibtex") {
+                eprintln!("skipped {engine}: not installed");
+                continue;
+            }
+            let dir = cited_paper(&format!("engine-{engine}"), engine);
+            let res = compile_blocking(dir.to_str().unwrap(), "main.tex").unwrap();
+            assert!(res.ok, "{engine} failed:\n{}", res.log);
+            assert!(res.engine.contains(engine), "ran {} instead of {engine}", res.engine);
+            let bbl = std::fs::read_to_string(dir.join("build/main.bbl")).unwrap_or_default();
+            assert!(bbl.contains("TeXbook"), "{engine}: the bibliography wasn't made");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn runs_pdflatex_and_bibtex_without_latexmk() {
+        if !has("pdflatex") || !has("bibtex") {
+            return;
+        }
+        let dir = cited_paper("direct", "pdflatex");
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        let (ok, log) = run_direct(&dir, "pdflatex", "main.tex", "build", "main", true).unwrap();
+        assert!(ok, "{log}");
+        assert!(log.contains("==> bibtex") && log.contains("run 3"), "{log}");
+        assert!(dir.join("build/main.pdf").is_file() && dir.join("build/main.synctex.gz").is_file());
+        let bbl = std::fs::read_to_string(dir.join("build/main.bbl")).unwrap_or_default();
+        assert!(bbl.contains("TeXbook"), "bibtex didn't make the bibliography:\n{log}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_engine_says_what_to_install() {
+        let e: serde_json::Value = match tex_run("tectonic") {
+            Err(e) => serde_json::from_str(&e).unwrap(),
+            Ok(_) => return, // Tectonic is installed here
+        };
+        assert_eq!(e["code"], "no-tex");
+        assert!(e["hint"].as_str().unwrap().contains("Install LaTeX"));
     }
 
     #[test]

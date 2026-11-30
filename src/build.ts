@@ -1,7 +1,7 @@
 // Running notebooks and compiling the paper.
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
-import { $, current, mainFile, NOTEBOOK_SOURCE, root, setStatus, showLog, VIEWABLE } from "./core";
+import { $, current, describeError, mainFile, NOTEBOOK_SOURCE, root, setStatus, showLog, VIEWABLE } from "./core";
 import { explain, parseLog, Problem } from "./diagnostics";
 import { view } from "./editor";
 import { renderPdf } from "./preview";
@@ -35,8 +35,9 @@ export async function runStaleNotebooks(): Promise<boolean> {
         return false;
       }
     } catch (e) {
-      showLog(`Notebook log: ${py}`, String(e));
-      setStatus(`Couldn't run ${py}`, "err");
+      const why = describeError(e);
+      showLog(`Notebook log: ${py}`, why.text);
+      setStatus(`Couldn't run ${py}: ${why.message}`, "err");
       return false;
     }
   }
@@ -70,8 +71,9 @@ export async function runNotebook() {
           return;
         }
       } catch (e) {
-        showLog(`Notebook log: ${py}`, String(e));
-        setStatus(`Couldn't run ${py}`, "err");
+        const why = describeError(e);
+        showLog(`Notebook log: ${py}`, why.text);
+        setStatus(`Couldn't run ${py}: ${why.message}`, "err");
         return;
       }
     }
@@ -139,13 +141,14 @@ export async function compile({ quiet = false } = {}) {
       setStatus(`Compiled with ${res.engine}${summary ? ` · ${summary}` : ""}`, "ok");
       refreshFiles();
     } else {
-      setStatus(summary ? `Compile failed: ${summary}` : `Compile failed (${res.engine})`, "err");
+      setStatus(summary ? `Compile failed: ${summary}` : `Compile failed (${res.engine}). The Output tab has the log.`, "err");
     }
   } catch (e) {
-    showLog("Compile log", String(e));
-    setStatus("Couldn't compile", "err");
+    const why = describeError(e);
+    showLog("Compile", why.text);
+    setStatus(why.message, "err");
     // No TeX at all: offer to install it rather than leave the user with an error.
-    if (String(e).includes("No TeX engine")) {
+    if (why.code === "no-tex") {
       const yes = await ask("Scribe needs LaTeX to compile papers, and none was found on this computer.\n\nInstall Tectonic now? It is about 20 MB, and fetches the packages a paper needs as it compiles.", {
         title: "Install LaTeX",
         okLabel: "Install",

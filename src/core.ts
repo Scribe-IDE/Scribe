@@ -27,6 +27,20 @@ export const setCurrent = (value: string | null) => { current = value; };
 /** Sets the flag only. `setDirty` also updates the title bar. */
 export const assignDirty = (value: boolean) => { dirty = value; };
 
+/** An error from the backend in words for the user. Commands that fail in a way the user can fix
+ *  return `{code, message, hint}` as JSON (`user_error` in lib.rs); anything else is shown as is. */
+export function describeError(e: unknown): { code: string; message: string; hint: string; text: string } {
+  const raw = e instanceof Error ? e.message : String(e);
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.message === "string") {
+      const hint = typeof parsed.hint === "string" ? parsed.hint : "";
+      return { code: String(parsed.code ?? ""), message: parsed.message, hint, text: hint ? `${parsed.message}\n\n${hint}` : parsed.message };
+    }
+  } catch {}
+  return { code: "", message: raw.split("\n")[0], hint: "", text: raw };
+}
+
 export type StatusKind = "" | "busy" | "ok" | "err";
 
 export function setStatus(msg: string, kind: StatusKind = "") {

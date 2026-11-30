@@ -10,7 +10,7 @@ import { EditorSelection, EditorState, Extension, Prec, Range, StateEffect, Stat
 import { Decoration, DecorationSet, EditorView, keymap, WidgetType } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 import katex from "katex";
-import { $, baseName, changeListeners, current, localKeys, root, setStatus } from "./core";
+import { $, baseName, changeListeners, current, localKeys, root, setStatus, describeError } from "./core";
 import { promptInput } from "./palette";
 import { parseLog } from "./diagnostics";
 import { setPaperless } from "./layout";
@@ -1161,7 +1161,7 @@ export async function exportNotePdf() {
     await renderPdf(res.pdf);
     setStatus(`Saved ${res.pdf}`, "ok");
   } catch (e) {
-    setStatus(String(e), "err");
+    setStatus(describeError(e).message, "err");
   }
 }
 

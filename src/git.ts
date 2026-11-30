@@ -1,6 +1,6 @@
 // Git panel: what changed, a diff per file, commit, push and recent history.
 import { invoke } from "@tauri-apps/api/core";
-import { $, root, setStatus } from "./core";
+import { $, root, setStatus, describeError, showLog } from "./core";
 import { profile } from "./profile";
 import { refreshFiles } from "./sidebar";
 import { showInSide } from "./split";
@@ -57,7 +57,10 @@ async function act(button: HTMLButtonElement, busy: string, command: string, arg
     setStatus(done, "ok");
     return true;
   } catch (e) {
-    setStatus(String(e).split("\n")[0], "err");
+    // git's first line says what failed; its hint: lines say what to do, so they go to the log
+    const why = describeError(e);
+    setStatus(why.message, "err");
+    if (why.text.includes("\n")) showLog("Git", why.text);
     return false;
   } finally {
     button.textContent = label;

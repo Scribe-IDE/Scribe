@@ -9,7 +9,7 @@ import { indentWithTab } from "@codemirror/commands";
 import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { compile, saveFile } from "./build";
-import { $, current, dirty, ICON_CLOSE, ICON_PLAY, mainFile, root, setDirty, setStatus } from "./core";
+import { $, current, dirty, ICON_CLOSE, ICON_PLAY, mainFile, root, setDirty, setStatus, describeError } from "./core";
 import { editorPrefs, editorTheme, floatingTooltips, gruvbox, numberGutter, view, vimKeys } from "./editor";
 import { openFile, save, setMainView } from "./project";
 import { renderMarkdown } from "./markdown";
@@ -613,7 +613,8 @@ export async function runCellInline(code: string, cellId: string, outputEl: HTML
     if (!res.ok) return "err";
     return outputEl.hidden ? "quiet" : "ok";
   } catch (e) {
-    outputEl.replaceChildren(outputBlock("nb-out-err", String(e)));
+    kernelStarted = false; // it stopped (or never started): the next run starts a new one
+    outputEl.replaceChildren(outputBlock("nb-out-err", describeError(e).text));
     outputEl.hidden = false;
     return "err";
   }
