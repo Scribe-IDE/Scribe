@@ -7,7 +7,7 @@ import { $, appEl, baseName, setStatus, welcomeEl, describeError } from "./core"
 import { openPalette, promptInput } from "./palette";
 import { profile } from "./profile";
 import { openProject } from "./project";
-import { TEMPLATES } from "./templates";
+import { COMPILE_KEYS, TEMPLATES } from "./templates";
 
 export function showWelcome(show: boolean) {
   welcomeEl.classList.toggle("hidden", !show);
@@ -68,11 +68,11 @@ only what went stale:
   },
   {
     src: `\\section{Compile}
-Press \\texttt{Cmd+Enter}. The PDF builds
+Press \\texttt{${COMPILE_KEYS}}. The PDF builds
 on your machine. No upload, no queue.
 
 \\end{document}`,
-    html: `<h2><span>3</span>Compile</h2><p>Press <code>Cmd+Enter</code>. The PDF builds on your machine. No upload, no queue.</p>`,
+    html: `<h2><span>3</span>Compile</h2><p>Press <code>${COMPILE_KEYS}</code>. The PDF builds on your machine. No upload, no queue.</p>`,
   },
 ];
 

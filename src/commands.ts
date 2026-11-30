@@ -85,6 +85,16 @@ function comboOf(e: KeyboardEvent): string | null {
   return mods.sort().join("-") + "-" + key;
 }
 
+/** Whether a key press is one of the app's own shortcuts. The terminal passes these on instead
+ *  of typing them: every ⌘ shortcut on a Mac; elsewhere only those with Enter or Shift, since
+ *  Ctrl+R, Ctrl+W, Ctrl+P and the like edit the shell's command line there. */
+export function isAppShortcut(e: KeyboardEvent): boolean {
+  const combo = comboOf(e);
+  if (!combo) return false;
+  if (!isMac && !combo.endsWith("-enter") && !combo.includes("shift")) return false;
+  return [...registry.values()].some((c) => c.keys && !c.passive && normalize(c.keys) === combo);
+}
+
 export function installKeybindings() {
   window.addEventListener("keydown", (e) => {
     // The editor keymap runs first; anything it claimed is already handled.

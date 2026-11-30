@@ -1,6 +1,9 @@
 // Starting points for New Project. Each is a set of files written into the chosen folder.
 
-import { localKeys } from "./core";
+import { isMac, localKeys } from "./core";
+
+/** The compile shortcut in words a .tex file can hold: Cmd+Enter on a Mac, Ctrl+Enter elsewhere. */
+export const COMPILE_KEYS = isMac ? "Cmd+Enter" : "Ctrl+Enter";
 
 export interface Template {
   name: string;
@@ -90,7 +93,7 @@ export const TEMPLATES: Template[] = [
 \\maketitle
 
 \\section{Introduction}
-Write here, then press Cmd+Enter to compile.
+Write here, then press ${COMPILE_KEYS} to compile.
 
 \\section{Results}
 Figure~\\ref{fig:example} peaks at \\nbval{peak}; the figure and the number both come from
@@ -129,7 +132,7 @@ One paragraph that says what the paper shows.
 \\end{abstract}
 
 \\section{Introduction}
-Write here, then press Cmd+Enter to compile. Citations look like this~\\cite{knuth1984}.
+Write here, then press ${COMPILE_KEYS} to compile. Citations look like this~\\cite{knuth1984}.
 
 \\section{Method}
 
@@ -175,7 +178,7 @@ keyword, keyword, keyword
 \\end{IEEEkeywords}
 
 \\section{Introduction}
-Write here, then press Cmd+Enter to compile. Citations look like this~\\cite{knuth1984}.
+Write here, then press ${COMPILE_KEYS} to compile. Citations look like this~\\cite{knuth1984}.
 
 \\section{Method}
 
@@ -217,7 +220,7 @@ One paragraph that says what the paper shows.
 \\maketitle
 
 \\section{Introduction}
-Write here, then press Cmd+Enter to compile. Citations look like this~\\cite{knuth1984}.
+Write here, then press ${COMPILE_KEYS} to compile. Citations look like this~\\cite{knuth1984}.
 
 \\section{Method}
 
@@ -311,7 +314,7 @@ Chapter~\\ref{ch:introduction} set out the question; this chapter answers it.
 \\begin{frame}{The question}
   \\begin{itemize}
     \\item One point per line.
-    \\item Press Cmd+Enter to compile.
+    \\item Press ${COMPILE_KEYS} to compile.
   \\end{itemize}
 \\end{frame}
 

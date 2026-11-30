@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { $, current, dirty, root } from "./core";
+import { isAppShortcut } from "./commands";
 import { notebookMode } from "./notebook";
 import { save } from "./project";
 
@@ -73,6 +74,8 @@ function ensureTerminal(): Terminal {
   fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  // ⌘/Ctrl+Enter compiles even with the terminal focused: xterm would type it into the shell.
+  term.attachCustomKeyEventHandler((e) => !(e.type === "keydown" && isAppShortcut(e)));
   term.onData((data) => {
     if (shellAlive) invoke("pty_write", { data }).catch(() => {});
     else startShell(); // any key restarts a shell that has exited
