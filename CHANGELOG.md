@@ -2,9 +2,7 @@
 
 Each version's notes become its release notes on GitHub.
 
-## Next
-
-Not released yet; this becomes the next version's section.
+## 1.3.0
 
 - Python language server (BasedPyright, Pyright or python-lsp-server): completion, hover cards,
   signature help, go to definition (F12 or ⌘-click), find references (Shift+F12), rename (F2) and
