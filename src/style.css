@@ -2439,6 +2439,9 @@ body.dragging-file #files * { cursor: grabbing; }
 
 /* appearance controls in Settings */
 .settings-inline { display: inline-flex; align-items: center; gap: 6px; }
+.settings-actions { display: flex; gap: 6px; }
+.settings-note { min-height: 0; padding-top: 0; font-size: 12px; color: var(--muted); }
+.settings-note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settings-mini { height: 24px; padding: 0 8px; font-size: 12px; }
 #setting-accent { width: 30px; height: 22px; padding: 0; border: 1px solid var(--border-hi); border-radius: var(--r-sm); background: none; cursor: pointer; }
 #setting-accent::-webkit-color-swatch-wrapper { padding: 2px; }

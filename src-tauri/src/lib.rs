@@ -6,6 +6,7 @@
 
 mod ai;
 mod lsp;
+mod python;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
@@ -1146,9 +1147,15 @@ def _scribe_finish(notebook):
 "##;
 
 fn build_runner_script(cells: &[NotebookCell], rel: &str) -> String {
-    let mut script = String::from(
-        "import matplotlib\nmatplotlib.use('pdf')\nimport matplotlib.pyplot as plt\nimport os\nos.makedirs('figures', exist_ok=True)\n",
-    );
+    // Figure cells need matplotlib; without them it is still imported when it is there, since
+    // code cells may use plt without importing it, but a notebook of numbers doesn't need it.
+    let matplotlib = "import matplotlib\nmatplotlib.use('pdf')\nimport matplotlib.pyplot as plt\n";
+    let mut script = if cells.iter().any(|c| c.cell_type == "figure") {
+        matplotlib.to_string()
+    } else {
+        format!("try:\n{}except ImportError:\n    pass\n", matplotlib.lines().map(|l| format!("    {l}\n")).collect::<String>())
+    };
+    script.push_str("import os\nos.makedirs('figures', exist_ok=True)\n");
     script.push_str(VALUES_PRELUDE);
     script.push('\n');
 
@@ -1194,29 +1201,36 @@ struct RunResult {
 fn run_notebook_blocking(root: &str, rel: &str) -> Result<RunResult, String> {
     let nb_path = resolve(root, rel)?;
     if !nb_path.is_file() {
-        return Err(format!("notebook not found: {rel}"));
+        return Err(user_error("no-notebook", format!("Can't find {rel} in this project."), "It may have been moved or deleted outside Scribe."));
     }
-    let cells = load_cells(&nb_path)?;
+    let cells = load_cells(&nb_path).map_err(|e| format!("Can't read {rel}: {e}"))?;
     let figure_ids: Vec<String> = cells.iter().filter_map(|c| c.figure_id.clone()).collect();
 
     let script = build_runner_script(&cells, rel);
-    let root_dir = Path::new(root).canonicalize().map_err(|e| e.to_string())?;
+    let root_dir = Path::new(root).canonicalize().map_err(|e| format!("Can't open the project folder {root}: {e}"))?;
+    let python = python::project_python(&root_dir)?;
     let runner_path = root_dir.join(".scribe-runner.py");
 
-    std::fs::write(&runner_path, &script).map_err(|e| e.to_string())?;
+    std::fs::write(&runner_path, &script).map_err(|e| format!("Can't write {} in the project: {e}", runner_path.display()))?;
 
-    let python = find_python()?;
-    let out = tool_command(&python)
+    let out = python
+        .command()
         .arg(".scribe-runner.py")
         .current_dir(&root_dir)
         .output()
-        .map_err(|e| format!("python: {e}"))?;
+        .map_err(|e| user_error("python-start", format!("Couldn't start Python ({}): {e}", python.path), "Settings > Python > Interpreter shows which Python the project uses; Detect finds it again."))?;
 
     // cleanup runner
     let _ = std::fs::remove_file(&runner_path);
 
-    let mut log = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut log = format!("Python: {}\n\n", python.describe());
+    log.push_str(&String::from_utf8_lossy(&out.stdout));
     log.push_str(&String::from_utf8_lossy(&out.stderr));
+    if !out.status.success() {
+        if let Some(hint) = python::missing_module_hint(&log, &python) {
+            log.push_str(&hint);
+        }
+    }
 
     Ok(RunResult {
         ok: out.status.success(),
@@ -1695,37 +1709,58 @@ for line in sys.stdin:
 use std::io::{BufRead, BufReader, Write};
 use std::sync::Mutex;
 
-struct KernelState {
-    child: std::process::Child,
-    stdin: std::process::ChildStdin,
-    stdout: BufReader<std::process::ChildStdout>,
+/// The interactive kernel. Its process and its pipes are locked apart, so Restart Kernel can stop
+/// it while a cell is still running (the cell then reads the end of its output and says so).
+struct Kernel {
+    child: Mutex<std::process::Child>,
+    io: Mutex<(std::process::ChildStdin, BufReader<std::process::ChildStdout>)>,
+    python: python::PythonInfo,
+    /// The end of what the kernel wrote to stderr: why it died, when it does.
+    stderr: std::sync::Arc<Mutex<String>>,
 }
 
-static KERNEL: Mutex<Option<KernelState>> = Mutex::new(None);
+static KERNEL: Mutex<Option<std::sync::Arc<Kernel>>> = Mutex::new(None);
 
-#[tauri::command]
+#[tauri::command(async)]
 fn kernel_start(root: String) -> Result<(), String> {
     let mut k = KERNEL.lock().map_err(|e| e.to_string())?;
     if k.is_some() { return Ok(()); } // already running
 
-    let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    let root_dir = Path::new(&root).canonicalize().map_err(|e| format!("Can't open the project folder {root}: {e}"))?;
+    let python = python::project_python(&root_dir)?;
     let script_path = root_dir.join(".scribe-kernel.py");
-    std::fs::write(&script_path, KERNEL_SCRIPT).map_err(|e| e.to_string())?;
+    std::fs::write(&script_path, KERNEL_SCRIPT).map_err(|e| format!("Can't write {} in the project: {e}", script_path.display()))?;
 
-    let python = find_python()?;
-    let mut child = tool_command(&python)
+    let mut child = python
+        .command()
         .args(["-u", ".scribe-kernel.py"])
         .current_dir(&root_dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| format!("kernel spawn: {e}"))?;
+        .map_err(|e| user_error("python-start", format!("Couldn't start the Python kernel with {}: {e}", python.path), "Settings > Python > Interpreter shows which Python the project uses; Detect finds it again."))?;
 
-    let stdin = child.stdin.take().ok_or("no stdin")?;
-    let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
+    let stdin = child.stdin.take().ok_or("the kernel has no stdin")?;
+    let stdout = BufReader::new(child.stdout.take().ok_or("the kernel has no stdout")?);
+    let stderr = std::sync::Arc::new(Mutex::new(String::new()));
+    if let Some(pipe) = child.stderr.take() {
+        let tail = stderr.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                let mut kept = tail.lock().unwrap_or_else(|e| e.into_inner());
+                kept.push_str(&line);
+                kept.push('\n');
+                if kept.len() > 4096 {
+                    let cut = kept.len() - 4096;
+                    let cut = (cut..kept.len()).find(|&i| kept.is_char_boundary(i)).unwrap_or(cut);
+                    kept.drain(..cut);
+                }
+            }
+        });
+    }
 
-    *k = Some(KernelState { child, stdin, stdout });
+    *k = Some(std::sync::Arc::new(Kernel { child: Mutex::new(child), io: Mutex::new((stdin, stdout)), python, stderr }));
     Ok(())
 }
 
@@ -1738,27 +1773,61 @@ struct CellResult {
     figures: Vec<String>, // base64 PNG
 }
 
-#[tauri::command]
+/// The kernel is gone (it crashed, or was stopped mid-cell): forget it and say why.
+fn kernel_died(kernel: &std::sync::Arc<Kernel>) -> String {
+    if let Ok(mut slot) = KERNEL.lock() {
+        if slot.as_ref().is_some_and(|k| std::sync::Arc::ptr_eq(k, kernel)) {
+            *slot = None;
+        }
+    }
+    if let Ok(mut child) = kernel.child.lock() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let tail = kernel.stderr.lock().map(|t| t.trim().to_string()).unwrap_or_default();
+    let mut hint = if tail.is_empty() { "Run the cell again to start a new kernel.".to_string() } else { format!("Its last words:\n{tail}") };
+    if let Some(more) = python::missing_module_hint(&tail, &kernel.python) {
+        hint.push_str(&more);
+    }
+    user_error("kernel-stopped", format!("The Python kernel stopped. It was {}.", kernel.python.describe()), hint)
+}
+
+#[tauri::command(async)]
 fn kernel_run_cell(code: String, cell_id: String) -> Result<CellResult, String> {
-    let mut k = KERNEL.lock().map_err(|e| e.to_string())?;
-    let state = k.as_mut().ok_or("kernel not running")?;
+    let kernel = KERNEL
+        .lock()
+        .map_err(|e| e.to_string())?
+        .clone()
+        .ok_or_else(|| user_error("kernel-stopped", "The Python kernel isn't running.", "Run the cell again to start it."))?;
+    let mut io = kernel.io.lock().map_err(|e| e.to_string())?;
+    let (stdin, stdout) = &mut *io;
 
     let msg = serde_json::json!({ "id": cell_id, "code": code });
-    writeln!(state.stdin, "{}", msg).map_err(|e| format!("write: {e}"))?;
-    state.stdin.flush().map_err(|e| format!("flush: {e}"))?;
-
+    if writeln!(stdin, "{}", msg).and_then(|_| stdin.flush()).is_err() {
+        return Err(kernel_died(&kernel));
+    }
     let mut line = String::new();
-    state.stdout.read_line(&mut line).map_err(|e| format!("read: {e}"))?;
-
-    serde_json::from_str::<CellResult>(&line).map_err(|e| format!("parse: {e}"))
+    if stdout.read_line(&mut line).map(|n| n == 0).unwrap_or(true) {
+        return Err(kernel_died(&kernel));
+    }
+    let mut result = serde_json::from_str::<CellResult>(&line)
+        .map_err(|e| format!("The kernel answered something Scribe can't read ({e}). Restart the kernel (Build > Restart Kernel)."))?;
+    if !result.ok {
+        if let Some(hint) = python::missing_module_hint(&result.stderr, &kernel.python) {
+            result.stderr.push_str(&hint);
+        }
+    }
+    Ok(result)
 }
 
 #[tauri::command]
 fn kernel_stop() -> Result<(), String> {
-    let mut k = KERNEL.lock().map_err(|e| e.to_string())?;
-    if let Some(mut state) = k.take() {
-        let _ = state.child.kill();
-        let _ = state.child.wait();
+    let kernel = KERNEL.lock().map_err(|e| e.to_string())?.take();
+    if let Some(kernel) = kernel {
+        if let Ok(mut child) = kernel.child.lock() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
     Ok(())
 }
@@ -2441,10 +2510,16 @@ fn tools_dir() -> PathBuf {
 fn add_tools_dir_to_path() {
     let dir = tools_dir().to_string_lossy().into_owned();
     let path = std::env::var("PATH").unwrap_or_default();
-    let sep = if cfg!(windows) { ";" } else { ":" };
-    if !path.split(sep).any(|p| p == dir) {
-        std::env::set_var("PATH", format!("{dir}{sep}{path}"));
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    let mut dirs = unique_dirs(&path, sep);
+    let same = |a: &str, b: &str| {
+        let norm = |p: &str| p.trim_end_matches(['\\', '/']).to_string();
+        if cfg!(windows) { norm(a).eq_ignore_ascii_case(&norm(b)) } else { norm(a) == norm(b) }
+    };
+    if !dirs.iter().any(|p| same(p, &dir)) {
+        dirs.insert(0, dir);
     }
+    std::env::set_var("PATH", dirs.join(&sep.to_string()));
 }
 
 /// The part of a Tectonic release asset's name that matches this computer.
@@ -2526,50 +2601,86 @@ async fn install_tectonic() -> Result<String, String> {
 /// bare system PATH, so without this TeX, Python and git would not be found outside `tauri dev`.
 #[cfg(unix)]
 fn login_shell_path() -> Option<String> {
-    use std::io::Read;
-    use std::time::{Duration, Instant};
+    login_shell_path_with(&std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into()), std::time::Duration::from_secs(4))
+}
 
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+/// The PATH `shell` prints as a login shell, waiting at most `limit`.
+#[cfg(unix)]
+fn login_shell_path_with(shell: &str, limit: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    use std::time::Instant;
+
     // fish keeps PATH as a list; everything else as a colon-separated string.
     let print = if shell.ends_with("fish") {
         "printf '__SCRIBE__%s__SCRIBE__' (string join : $PATH)"
     } else {
         "printf '__SCRIBE__%s__SCRIBE__' \"$PATH\""
     };
-    let mut child = tool_command(&shell)
+    let mut child = tool_command(shell)
         .args(["-ilc", print])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
+        .process_group(0) // its own group, so whatever the profile starts can be stopped with it
         .spawn()
         .ok()?;
 
-    // A shell profile that waits for input must not hang the app's launch.
-    let deadline = Instant::now() + Duration::from_secs(4);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+    // Read on another thread and stop as soon as both markers are in: a profile that prints a
+    // lot can't fill the pipe and stall, and one that leaves a background job holding the pipe
+    // open can't keep us waiting for an end that never comes.
+    let mut pipe = child.stdout.take()?;
+    let (send, recv) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = pipe.read(&mut chunk) {
+            if n == 0 || send.send(chunk[..n].to_vec()).is_err() {
+                break;
             }
         }
-    }
-    let mut out = String::new();
-    child.stdout.take()?.read_to_string(&mut out).ok()?;
-    // Profiles may print their own text; take only what sits between the markers.
-    let path = out.split("__SCRIBE__").nth(1)?.trim();
-    (!path.is_empty()).then(|| path.to_string())
+    });
+    let deadline = Instant::now() + limit;
+    let mut out = Vec::new();
+    let found = loop {
+        let text = String::from_utf8_lossy(&out);
+        if text.matches("__SCRIBE__").count() >= 2 {
+            break text.split("__SCRIBE__").nth(1).map(|p| p.trim().to_string());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        match recv.recv_timeout(left) {
+            Ok(bytes) => out.extend(bytes),
+            Err(_) => break None, // timed out, or the shell ended without printing PATH
+        }
+    };
+    // Stop the shell and anything it left behind (kill -KILL -<group>), then reap it.
+    let _ = Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).stderr(std::process::Stdio::null()).status();
+    let _ = child.kill();
+    let _ = child.wait();
+    found.filter(|p| !p.is_empty())
+}
+
+/// Whether the login shell told us its PATH at startup (shown by --check-tools).
+static SHELL_PATH_OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// PATH entries in order, without empty ones and without repeats (the first one stays).
+fn unique_dirs(path: &str, sep: char) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    path.split(sep)
+        .filter(|d| !d.is_empty())
+        .filter(|d| seen.insert(if cfg!(windows) { d.trim_end_matches(['\\', '/']).to_lowercase() } else { d.trim_end_matches('/').to_string() }))
+        .map(String::from)
+        .collect()
 }
 
 /// Give this process (and so every tool it starts) the PATH the user's terminal would have,
-/// plus the usual install locations in case the shell could not be asked.
+/// plus the usual install locations in case the shell could not be asked. Runs once at startup,
+/// before any other thread exists: PATH is never changed after that.
 #[cfg(unix)]
 fn adopt_shell_path() {
-    let base = login_shell_path().or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
-    let mut dirs: Vec<String> = base.split(':').filter(|d| !d.is_empty()).map(String::from).collect();
+    let shell = login_shell_path();
+    let _ = SHELL_PATH_OK.set(shell.is_some());
+    let base = shell.or_else(|| std::env::var("PATH").ok()).unwrap_or_default();
+    let mut dirs = unique_dirs(&base, ':');
     let home = std::env::var("HOME").unwrap_or_default();
     let extras = [
         "/Library/TeX/texbin".to_string(),
@@ -2577,6 +2688,10 @@ fn adopt_shell_path() {
         "/usr/local/bin".to_string(),
         format!("{home}/.cargo/bin"),
         format!("{home}/.local/bin"),
+        format!("{home}/.pyenv/shims"),
+        format!("{home}/miniforge3/bin"),
+        format!("{home}/miniconda3/bin"),
+        format!("{home}/anaconda3/bin"),
     ];
     for extra in extras {
         if !dirs.contains(&extra) && Path::new(&extra).is_dir() {
@@ -2646,13 +2761,23 @@ struct Tools {
     tex: Option<String>,
     /// Every TeX program found: engines, latexmk, bibtex, biber.
     engines: Vec<String>,
+    /// The PATH tools are looked up on.
+    path: String,
+    /// Whether it came from the user's login shell (false: the shell didn't answer in time).
+    shell_path: bool,
     python: Option<String>,
 }
 
 fn find_tools() -> Tools {
     let engines: Vec<String> = TEX_PROGRAMS.into_iter().filter(|p| has_tex(p)).map(String::from).collect();
     let tex = ["tectonic", "latexmk", "pdflatex"].into_iter().find(|p| engines.iter().any(|e| e == p)).map(String::from);
-    Tools { tex, engines, python: find_python().ok() }
+    Tools {
+        tex,
+        engines,
+        python: find_python().ok(),
+        path: std::env::var("PATH").unwrap_or_default(),
+        shell_path: SHELL_PATH_OK.get().copied().unwrap_or(cfg!(windows)),
+    }
 }
 
 /// What the welcome screen needs to say whether compiling and notebooks will work here.
@@ -2661,9 +2786,11 @@ async fn check_tools() -> Result<Tools, String> {
     tauri::async_runtime::spawn_blocking(find_tools).await.map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn python_bin() -> Result<String, String> {
-    find_python()
+/// The project's Python, for Run File in the terminal.
+#[tauri::command(async)]
+fn python_bin(root: String) -> Result<String, String> {
+    let root_dir = Path::new(&root).canonicalize().map_err(|e| e.to_string())?;
+    Ok(python::project_python(&root_dir)?.path)
 }
 
 // ---------- terminal: the user's shell in a pseudo-terminal ----------
@@ -2852,7 +2979,7 @@ pub fn run() {
             parse_notebook, run_notebook, generate_style,
             git_status, git_branch, git_overview, git_diff, git_commit, git_push, git_init, git_identity, search_project, read_settings, write_settings,
             kernel_start, kernel_run_cell, kernel_stop,
-            lsp::lsp_start, lsp::lsp_send, lsp::lsp_stop, lsp::lsp_install,
+            lsp::lsp_start, lsp::lsp_send, lsp::lsp_stop, lsp::lsp_install, python::python_info,
             spell_available, spell_check, spell_suggest, spell_learn, fetch_bibtex, export_bundle, write_binary, copy_out, save_text,
             history_list, history_read, history_diff, import_zip, clone_project, file_sizes, zotero_get, install_tectonic,
             python_bin, check_tools, pty_start, pty_write, pty_resize, pty_kill,
@@ -2970,6 +3097,40 @@ mod tests {
         std::fs::write(dir.join("refs.bib"), "@book{knuth, author={Donald Knuth}, title={The TeXbook}, year={1984}, publisher={AW}}\n").unwrap();
         std::fs::write(dir.join("main.tex"), "\\documentclass{article}\n\\begin{document}\nSee~\\cite{knuth}.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n").unwrap();
         dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_path_probe_never_hangs() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+        let dir = std::env::temp_dir().join(format!("scribe-shells-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shell = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        // a profile that prints far more than a pipe holds, then the PATH
+        let chatty = shell("chatty", "head -c 300000 /dev/zero | tr '\\0' x; printf '__SCRIBE__/a:/b__SCRIBE__'");
+        // one that leaves a background job holding stdout open
+        let daemon = shell("daemon", "sleep 30 & printf '__SCRIBE__/c__SCRIBE__'");
+        // one that never answers
+        let stuck = shell("stuck", "sleep 30");
+        let started = Instant::now();
+        assert_eq!(login_shell_path_with(&chatty, Duration::from_secs(4)).as_deref(), Some("/a:/b"));
+        assert_eq!(login_shell_path_with(&daemon, Duration::from_secs(4)).as_deref(), Some("/c"));
+        assert!(started.elapsed() < Duration::from_secs(3), "waited for the background job");
+        let started = Instant::now();
+        assert_eq!(login_shell_path_with(&stuck, Duration::from_millis(500)), None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn path_entries_are_kept_once() {
+        assert_eq!(unique_dirs("/a::/b:/a:/b/:/c", ':'), vec!["/a", "/b", "/c"]);
     }
 
     #[test]

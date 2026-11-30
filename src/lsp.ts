@@ -109,6 +109,13 @@ async function ask<T = any>(method: string, params: unknown): Promise<T | null> 
 // mostly untyped numpy and pandas, and "type is unknown" on every line helps no one. A project's
 // own pyrightconfig.json or pyproject.toml overrides this.
 const ANALYSIS = { typeCheckingMode: "standard" };
+/** The project's interpreter (python.rs), so imports resolve against its packages (.venv and all). */
+let pythonPath: string | null = null;
+
+const serverSettings = () => ({
+  python: { ...(pythonPath ? { pythonPath } : {}), analysis: ANALYSIS },
+  pylsp: pythonPath ? { plugins: { jedi: { environment: pythonPath } } } : {},
+});
 
 // What the server may ask of us.
 function answer(method: string, params: any): unknown {
@@ -116,7 +123,9 @@ function answer(method: string, params: any): unknown {
     case "workspace/configuration":
       return (params?.items ?? []).map((item: any) => {
         const section: string = item.section ?? "";
-        if (/^(python|pyright|basedpyright)$/.test(section)) return { analysis: ANALYSIS };
+        if (section === "python") return serverSettings().python;
+        if (section === "pylsp") return serverSettings().pylsp;
+        if (/^(pyright|basedpyright)$/.test(section)) return { analysis: ANALYSIS };
         return /\.analysis$/.test(section) ? ANALYSIS : {};
       });
     case "workspace/workspaceFolders": return serverRoot ? [{ uri: pathUri(serverRoot), name: serverRoot.split(/[\\/]/).pop() }] : [];
@@ -268,6 +277,8 @@ async function startServer(): Promise<boolean> {
   session = started.session;
   serverName = started.name;
   log(`[client] ${NAMES[started.name] ?? started.name}: ${started.path}`);
+  pythonPath = await invoke<{ path: string }>("python_info", { root: projectRoot }).then((p) => p.path, () => null);
+  log(`[client] Python: ${pythonPath ?? "none found; imports are resolved without one"}`);
   try {
     const result = await request("initialize", {
       processId: null,
@@ -296,7 +307,7 @@ async function startServer(): Promise<boolean> {
     }, 60_000);
     capabilities = result?.capabilities ?? {};
     await notify("initialized", {});
-    await notify("workspace/didChangeConfiguration", { settings: {} });
+    await notify("workspace/didChangeConfiguration", { settings: serverSettings() });
   } catch (e) {
     log(`[client] initialize failed: ${e}`);
     await invoke("lsp_stop").catch(() => {});

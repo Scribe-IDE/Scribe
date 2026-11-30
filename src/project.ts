@@ -9,6 +9,7 @@ import { $, assignDirty, baseName, current, dirty, mainFile, renderCrumb, root, 
 import { createEditorState, prefEffects, view } from "./editor";
 import { isNotebook, leaveNotebook, saveNotebook, stopKernel, updateNotebookView } from "./notebook";
 import { pythonSaved, stopLanguageServer } from "./lsp";
+import { renderPython } from "./python";
 import { resetPdf } from "./preview";
 import { setPaperless } from "./layout";
 import { closeReader, isPaper, openReader } from "./reader";
@@ -64,6 +65,7 @@ export async function openProject(path: string) {
   // Prefer a file that declares \documentclass as the compile root.
   setMainFile(files.includes("main.tex") ? "main.tex" : await findPaper(path, files));
   await loadSettings(); // before the file list is drawn: it holds the saved file order
+  renderPython(); // Settings > Python shows which interpreter this project runs
   // Back to where this project was left; a project opened for the first time starts on its paper.
   const hasPaper = files.some((f) => f.endsWith(".tex"));
   setPaperless(!hasPaper);

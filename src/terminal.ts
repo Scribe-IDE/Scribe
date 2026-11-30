@@ -18,7 +18,9 @@ export let shellAlive = false;
 
 // A standalone script: a .py that is not being shown as notebook cells.
 export const canRunFile = () => !!current && current.endsWith(".py") && !notebookMode;
-const shellQuote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+// The shell is cmd.exe on Windows, which knows only double quotes; sh, zsh and fish take single ones.
+const windows = navigator.userAgent.includes("Windows");
+const shellQuote = (s: string) => (windows ? `"${s.replace(/"/g, '""')}"` : `'${s.replace(/'/g, `'\\''`)}'`);
 
 // xterm draws on a canvas-like grid and can't read CSS variables, so resolve them to colours.
 function palette() {
@@ -114,8 +116,9 @@ async function sendLine(command: string) {
 export async function runFile() {
   if (!canRunFile()) return;
   if (dirty) await save();
-  const python = await invoke<string>("python_bin").catch(() => "python3");
-  await sendLine(`${python} -u ${shellQuote(current!)}`);
+  // the project's Python (its .venv, say), not whichever python3 the shell finds first
+  const python = await invoke<string>("python_bin", { root }).catch(() => null);
+  await sendLine(`${python ? shellQuote(python) : "python3"} -u ${shellQuote(current!)}`);
 }
 
 /** Ctrl+C: interrupts whatever is running in the shell. */

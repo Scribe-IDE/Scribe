@@ -322,6 +322,14 @@
       </select>
     </label>
     <h3 class="settings-group">Python</h3>
+    <div class="settings-row" title="The Python the kernel, Run Notebooks, Run File and the language server use. Scribe looks for the project's own .venv, venv or env first.">
+      <span>Interpreter</span>
+      <span class="settings-actions">
+        <button id="python-choose" class="btn settings-mini">Choose…</button>
+        <button id="python-detect" class="btn settings-mini" title="Forget the chosen Python and find the project's own again">Detect</button>
+      </span>
+    </div>
+    <div class="settings-row settings-note"><span id="python-info"></span></div>
     <label class="settings-row" title="Completion, hover cards, go to definition (F12 or ⌘-click) and problems as you type in .py files">
       <span>Language server</span>
       <select id="setting-lsp">
