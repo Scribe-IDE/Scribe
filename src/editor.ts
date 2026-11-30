@@ -34,6 +34,7 @@ import { trackExtension } from "./track";
 import { tikzChanged } from "./tikz";
 import { TIKZ_LIBRARIES, tikzCompletion } from "./tikzwrite";
 import { zoteroCiteCompletion } from "./zotero";
+import { pythonLanguageServer } from "./lsp";
 
 // ---------- autocompletion ----------
 export const LATEX_COMMANDS = [
@@ -317,7 +318,8 @@ export function completionFor(path: string): Extension {
     return [autocompletion({ override: [latexCompletion, zoteroCiteCompletion, tikzCompletion, snippetCompletions] }), snippetTab];
   }
   if (isNote(path)) return autocompletion({ override: [notesCompletion] });
-  // Python gets built-in completions from the language mode
+  // completion, hover, go to definition and diagnostics from the language server
+  if (path.endsWith(".py")) return pythonLanguageServer(path);
   return autocompletion();
 }
 

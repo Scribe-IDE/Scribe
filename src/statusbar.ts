@@ -79,7 +79,7 @@ export function renderProblemCount() {
   el.classList.toggle("has-errors", errors > 0);
   el.classList.toggle("has-warnings", warnings > 0);
   el.innerHTML = `${ICONS.error}<span>${errors}</span>${ICONS.warn}<span>${warnings}</span>`;
-  el.title = `${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"} in the last compile. Click to show them.`;
+  el.title = `${errors} error${errors === 1 ? "" : "s"}, ${warnings} warning${warnings === 1 ? "" : "s"} from the last compile and the Python language server. Click to show them.`;
 }
 
 export async function refreshBranch() {

@@ -35,12 +35,14 @@ export function setStatus(msg: string, kind: StatusKind = "") {
   statusEl.hidden = !msg;
 }
 
-/** The log panel shows either the parsed problem list or the raw output. */
-export function setLogView(which: "problems" | "output") {
+/** The log panel shows the parsed problem list, the raw output, or the Python language server's log. */
+export function setLogView(which: "problems" | "output" | "python") {
   $("problems").hidden = which !== "problems";
   logEl.hidden = which !== "output";
+  $("lsp-log").hidden = which !== "python";
   $("log-tab-problems").setAttribute("aria-selected", String(which === "problems"));
   $("log-tab-output").setAttribute("aria-selected", String(which === "output"));
+  $("log-tab-python").setAttribute("aria-selected", String(which === "python"));
 }
 
 export function showLog(title: string, text: string, visible = true) {

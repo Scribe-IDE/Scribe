@@ -10,6 +10,10 @@ export interface Problem {
   severity: "error" | "warning";
   /** What the message means and how to fix it, in plain words. */
   hint?: string;
+  /** 0-based column, when the source gives one (the language server does). */
+  col?: number;
+  /** Set for problems from the language server rather than a compile: its name and rule. */
+  source?: string;
 }
 
 // `./main.tex:12: Undefined control sequence.` (latexmk -file-line-error)

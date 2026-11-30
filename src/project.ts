@@ -8,6 +8,7 @@ import { clearProblems, markProblemsInEditor } from "./problems";
 import { $, assignDirty, baseName, current, dirty, mainFile, renderCrumb, root, setCurrent, setDirty, setMainFile, setRoot, setStatus, showLog, VIEWABLE } from "./core";
 import { createEditorState, prefEffects, view } from "./editor";
 import { isNotebook, leaveNotebook, saveNotebook, stopKernel, updateNotebookView } from "./notebook";
+import { pythonSaved, stopLanguageServer } from "./lsp";
 import { resetPdf } from "./preview";
 import { setPaperless } from "./layout";
 import { closeReader, isPaper, openReader } from "./reader";
@@ -45,6 +46,7 @@ export async function openProject(path: string) {
 
   await closeSide();
   await stopKernel();
+  await stopLanguageServer();
   await resetTerminal();
   setRoot(path);
   setCurrent(null);
@@ -92,6 +94,7 @@ export async function closeProject() {
   saveSession();
   await closeSide();
   await stopKernel();
+  await stopLanguageServer();
   await resetTerminal();
   $("btn-run-file").hidden = true;
   setRoot(null);
@@ -260,11 +263,15 @@ export async function save() {
   if (!root || !current) return;
   // A preview or a data table has nothing to write, and must never overwrite the file.
   if (VIEWABLE.test(current) || DATA_FILE.test(current)) return;
+  const rel = current;
   if (isNotebook()) {
     await saveNotebook();
+    if (rel.endsWith(".py")) invoke<string>("read_file", { root, rel }).then((text) => pythonSaved(rel, text), () => {});
   } else {
-    await invoke("write_file", { root, rel: current, content: view.state.doc.toString() });
+    const content = view.state.doc.toString();
+    await invoke("write_file", { root, rel, content });
     setDirty(false);
+    pythonSaved(rel, content);
   }
   refreshIndexSoon(); // new labels, citations or figure cells
 }

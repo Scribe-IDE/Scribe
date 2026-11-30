@@ -153,6 +153,7 @@
             <span class="log-tabs" role="tablist">
               <button id="log-tab-problems" role="tab" aria-selected="false" aria-controls="problems">Problems</button>
               <button id="log-tab-output" role="tab" aria-selected="true" aria-controls="log">Output</button>
+              <button id="log-tab-python" role="tab" aria-selected="false" aria-controls="lsp-log" title="What the Python language server says">Python</button>
             </span>
             <button id="log-close" class="icon-btn" title="Hide log" aria-label="Hide log">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
@@ -160,6 +161,7 @@
           </header>
           <div id="problems" role="tabpanel" hidden></div>
           <pre id="log" role="tabpanel"></pre>
+          <pre id="lsp-log" role="tabpanel" hidden></pre>
         </section>
         <section id="term-panel" hidden>
           <header>
@@ -309,6 +311,21 @@
       <span>Compile as you type</span>
       <input id="setting-compile-on-type" type="checkbox" role="switch" />
     </label>
+    <h3 class="settings-group">Python</h3>
+    <label class="settings-row" title="Completion, hover cards, go to definition (F12 or ⌘-click) and problems as you type in .py files">
+      <span>Language server</span>
+      <select id="setting-lsp">
+        <option value="auto">Automatic</option>
+        <option value="basedpyright">BasedPyright</option>
+        <option value="pyright">Pyright</option>
+        <option value="pylsp">python-lsp-server</option>
+        <option value="off">Off</option>
+      </select>
+    </label>
+    <div class="settings-row">
+      <span id="lsp-state"></span>
+      <button id="lsp-install" class="btn settings-mini" title="Installs BasedPyright into Scribe's own tools folder. Needs Python only.">Install BasedPyright</button>
+    </div>
     <h3 class="settings-group">AI</h3>
     <label class="settings-row">
       <span>Provider</span>

@@ -19,6 +19,7 @@ import { $, baseName, current, isMac, localKeys, logEl, logPanel, mainFile, PAGE
 import { view } from "./editor";
 import { sizes, togglePane } from "./layout";
 import { activeCell, cellRunners, isNotebook, restartKernel } from "./notebook";
+import { definitionAtCursor, installLanguageServer, restartLanguageServer, showPythonOutput } from "./lsp";
 import { closeProject, listFiles, openFile, openFolder, openProject } from "./project";
 import { canShowInPdf, focusPdfFind, goToSelectionSource, hasPdf, hasPdfSelection, lastPdf, rerenderPdfSoon, showInPdf, zoomPdf } from "./preview";
 import { refreshEditors, setCompileOnSave, setCompileOnType, settings, toggleSettings, updateSettings, zoom } from "./settings";
@@ -216,6 +217,14 @@ register(
     run: () => cellRunners[activeCell]?.(),
   },
   { id: "build.restartKernel", group: "Build", title: "Restart Kernel", enabled: hasProject, run: restartKernel },
+  { id: "build.restartLsp", group: "Build", title: "Restart Python Language Server", enabled: hasProject, run: restartLanguageServer },
+  { id: "build.installLsp", group: "Build", title: "Install Python Language Server (BasedPyright)…", run: installLanguageServer },
+  { id: "view.pythonOutput", group: "View", title: "Show Python Language Server Output", enabled: hasProject, run: showPythonOutput },
+  {
+    id: "edit.definition", group: "Edit", title: "Go to Definition", keys: "F12", passive: true,
+    enabled: () => !!current?.endsWith(".py") && !$("editor").hidden,
+    run: () => definitionAtCursor(view),
+  },
   { id: "build.runFile", group: "Build", title: "Run Python File", keys: "Mod-r", enabled: canRunFile, run: runFile },
   { id: "build.stop", group: "Build", title: "Interrupt Terminal (Ctrl+C)", enabled: () => shellAlive, run: stopTerminal },
   {
@@ -374,7 +383,7 @@ createMenubar($("menubar"), [
     entries: [
       "edit.undo", "edit.redo", "-",
       "edit.cut", "edit.copy", "edit.paste", "edit.selectAll", "-",
-      "edit.find", "edit.findInProject", "edit.comment", "-",
+      "edit.find", "edit.findInProject", "edit.comment", "edit.definition", "-",
       "edit.ai", "edit.copyLatex", "edit.snippets",
     ],
   },
@@ -393,7 +402,7 @@ createMenubar($("menubar"), [
         icon: ICONS.layout,
         submenu: () => ["view.files", "edit.findInProject", "view.outline", "view.figures", "view.references", "view.symbols", "view.notes", "view.git", "view.history", "view.review", "view.assistant"],
       },
-      "view.sidebar", "view.preview", "view.log", "view.terminal", "-",
+      "view.sidebar", "view.preview", "view.log", "view.pythonOutput", "view.terminal", "-",
       "view.openSide", "view.closeSide", "view.focus", "-",
       { title: "Theme", icon: ICONS.theme, submenu: () => ["view.themeDark", "view.themeLight", "view.themeSystem", "-", "view.pdfDark", "-", "view.themeEdit"] },
       { title: "Editor", icon: MENU_ICON.edit, submenu: () => ["view.vim", "view.relativeNumbers", "view.spell", "view.math", "view.livePreview"] },
@@ -411,7 +420,7 @@ createMenubar($("menubar"), [
       "build.compile", "build.compileOnSave", "build.compileOnType", "-",
       "build.showInPdf", "build.showInSource", "edit.tikz", "build.openPdf", "-",
       "build.runNotebooks", "build.runCell", "build.restartKernel", "build.runFile", "build.stop", "-",
-      "build.installLatex",
+      "build.restartLsp", "build.installLatex", "build.installLsp",
     ],
   },
   {
@@ -472,6 +481,7 @@ $("files").oncontextmenu = (e) => {
 $("log-close").onclick = () => { logPanel.hidden = true; };
 $("log-tab-problems").onclick = () => setLogView("problems");
 $("log-tab-output").onclick = () => setLogView("output");
+$("log-tab-python").onclick = () => setLogView("python");
 statusEl.onclick = toggleLog;
 
 document.addEventListener("pointerdown", (e) => {

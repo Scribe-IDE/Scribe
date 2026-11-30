@@ -4,6 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { $, assignDirty, baseName, changeListeners, current, dirty, localKeys, renderCrumb, setCurrent } from "./core";
 import { view } from "./editor";
 import { ICONS } from "./icons";
+import { pythonClosed } from "./lsp";
 import { leaveNotebook } from "./notebook";
 import { openFile, save, setMainView } from "./project";
 import { rememberCursor, saveSessionSoon } from "./session";
@@ -105,6 +106,7 @@ export function showNoFile() {
 export async function closeTab(rel: string) {
   const at = openTabs.indexOf(rel);
   if (at === -1) return;
+  pythonClosed(rel);
   if (rel !== current) {
     openTabs.splice(at, 1);
     stashed.delete(rel);
@@ -123,6 +125,7 @@ export async function closeTab(rel: string) {
 /** Files that no longer exist (deleted): close their tabs without saving them back. */
 export async function dropTabs(gone: (rel: string) => boolean) {
   const wasCurrent = !!current && gone(current);
+  for (const rel of openTabs) if (gone(rel)) pythonClosed(rel);
   openTabs = openTabs.filter((rel) => !gone(rel));
   for (const rel of [...stashed.keys()]) if (gone(rel)) stashed.delete(rel);
   if (!wasCurrent) {
