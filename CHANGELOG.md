@@ -2,6 +2,26 @@
 
 Each version's notes become its release notes on GitHub.
 
+## Next
+
+Not released yet; this becomes the next version's section.
+
+- Python language server (BasedPyright, Pyright or python-lsp-server): completion, hover cards,
+  signature help, go to definition (F12 or ⌘-click), find references (Shift+F12), rename (F2) and
+  problems as you type, in .py files and in notebook cells. Problems join the Problems tab; the
+  server's output has its own Python tab in the log. Settings > Python picks the server, and
+  Install BasedPyright sets one up with nothing but Python.
+- Choose the LaTeX engine per project: Tectonic, pdfLaTeX, XeLaTeX or LuaLaTeX (Settings > Build).
+  Without latexmk, Scribe runs BibTeX or Biber and the extra passes itself.
+- Each project runs its own Python: its .venv, venv or env when it has one, or the one chosen in
+  Settings > Python. The kernel, notebook runs, Run File and the language server use the same
+  one, the log says which, and a missing module comes with the pip command for that Python.
+- Clearer errors: missing engines, Python, git and network failures say what happened and what to
+  do; a kernel that dies says why, and the next run starts a new one.
+- Windows and Linux: new papers and the welcome page say Ctrl+Enter, and Ctrl+Enter compiles with
+  the terminal focused too.
+- Starting Scribe can no longer hang on a shell profile that prints a lot or leaves a job running.
+
 ## 1.2.3
 
 - Linux AppImage: notebooks, the terminal, git and LaTeX use your system's libraries again, so

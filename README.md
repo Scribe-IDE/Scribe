@@ -77,7 +77,8 @@ The editor is CodeMirror 6 and knows LaTeX.
   (<kbd>⌥⌘E</kbd>) where maths is typed as it looks, with a keyboard of symbols; it writes back
   LaTeX and keeps the environment and `\label`.
 - **Tables** edited as a grid: alignment, rules, rows and columns, paste from a spreadsheet.
-- **Compiling** on demand, on save, or as you type, with Tectonic or `latexmk`. Errors are
+- **Compiling** on demand, on save, or as you type, with Tectonic, pdfLaTeX, XeLaTeX or LuaLaTeX
+  (Settings > Build > Engine, per project; `latexmk` drives them when it is installed). Errors are
   explained in plain words and underlined in the source. Click in the PDF to find the line, and
   the other way round (SyncTeX). Spell check uses the system dictionary on macOS. Vim keys are
   there if you want them.
@@ -89,6 +90,20 @@ kernel that Scribe keeps running. A figure cell saves `figures/<id>.pdf`; `nbval
 send numbers and tables to the paper, typeset with siunitx. When a notebook changes, its figures
 are marked out of date and rerun on the next compile. Each run records the Python version,
 packages, seed and git commit, which the paper can print with `\nbenv`.
+
+Each project runs its own Python: the one chosen in Settings > Python, else the project's
+`.venv`, `venv` or `env`, else an activated environment, else `python3` from PATH. The kernel,
+Run Notebooks, Run File and the language server all use it, and the log says which one ran.
+
+### Python language server
+
+`.py` files and notebook cells get completion, hover cards, signature help, go to definition
+(<kbd>F12</kbd> or <kbd>⌘</kbd>-click), find references (<kbd>⇧F12</kbd>), rename
+(<kbd>F2</kbd>) and problems as you type, from [BasedPyright](https://docs.basedpyright.com),
+Pyright or python-lsp-server, whichever is installed (Settings > Python > Language server; Install
+BasedPyright sets one up with nothing but Python). Problems join the compile's in the Problems tab,
+and the server's own output is in the log panel's Python tab. Checking is Pyright's "standard"
+mode unless the project has a `pyrightconfig.json` or `[tool.pyright]` in `pyproject.toml`.
 
 A cell marked as a figure in `notebooks/experiment.py`:
 
@@ -274,8 +289,10 @@ every system you need:
 - [Node.js](https://nodejs.org) 20 or later
 - [Rust](https://rustup.rs) (stable)
 - a TeX engine: [Tectonic](https://tectonic-typesetting.github.io), which the app can install for
-  you on first run, or a TeX distribution with `latexmk`
-- Python 3 with matplotlib, for notebooks (optional)
+  you on first run, or a TeX distribution (TeX Live, MacTeX, MiKTeX) with pdflatex, xelatex or
+  lualatex, ideally with `latexmk`
+- Python 3 with matplotlib, for notebooks (optional), and a Python language server such as
+  `basedpyright` for completion and checking (optional; the app can install it)
 
 Then, in a clone of this repository:
 
@@ -349,6 +366,8 @@ src-tauri/target/release/bundle/macos/Scribe.app/Contents/MacOS/scribe --check-t
 |---|---|
 | `src/` | The front end: TypeScript and the DOM, no framework. CodeMirror 6, pdf.js, xterm.js. |
 | `src-tauri/src/lib.rs` | The back end: files, compiling, the Python kernel, git, search, settings. |
+| `src-tauri/src/python.rs` | Which Python a project runs (its setting, its venv, PATH). |
+| `src-tauri/src/lsp.rs` | Runs the Python language server; `src/lsp.ts` speaks the protocol. |
 | `example/` | A short paper with its notebook, used by the tests and as a first project. |
 | `demo/tikz/` | Pictures for trying the TikZ preview and canvas. |
 
