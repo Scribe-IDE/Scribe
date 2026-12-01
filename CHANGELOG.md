@@ -2,8 +2,10 @@
 
 Each version's notes become its release notes on GitHub.
 
-## Next
+## 1.3.1
 
+- macOS has a download again: 1.2.3 and 1.3.0 were released without one, because GitHub had no
+  Mac free to build them. Macs on 1.2.2 are offered this update.
 - Use a project from Claude Desktop or Claude Code (MCP): Settings > Claude copies what to add.
   Claude can read the project, compile it, run its notebooks and, if you allow it, edit its
   files; edits keep the old text in History.
