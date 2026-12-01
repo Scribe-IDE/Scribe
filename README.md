@@ -37,8 +37,10 @@
 
 Scribe is a desktop editor for LaTeX papers. A paper, the Python notebooks behind it and the
 figures they make live in one project folder, and the figures and numbers in the PDF come
-straight from the notebooks. Everything compiles on your machine with Tectonic or TeX Live.
-There is no account and nothing is uploaded.
+straight from the notebooks. Everything compiles on your machine with Tectonic or TeX Live, with
+the engine each paper needs, and the Python side gets an IDE's tools: completion, go to definition,
+rename and problems as you type, in scripts and notebook cells alike. There is no account and
+nothing is uploaded.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
@@ -49,6 +51,7 @@ There is no account and nothing is uploaded.
 
 - [Writing LaTeX](#writing-latex)
 - [Notebooks in the paper](#notebooks-in-the-paper)
+- [Python language server](#python-language-server)
 - [TikZ, drawn and written](#tikz-drawn-and-written)
 - [An assistant, with your own model](#an-assistant-with-your-own-model)
 - [Track changes and comments](#track-changes-and-comments)
@@ -266,6 +269,7 @@ On Windows and Linux, <kbd>Ctrl</kbd> takes the place of <kbd>⌘</kbd> and <kbd
 | Focus mode | <kbd>⌥⌘F</kbd> |
 | Today's note / quick note / sketch | <kbd>⌥⌘T</kbd> / <kbd>⌥⌘N</kbd> / <kbd>⌥⌘D</kbd> |
 | Sidebar / log | <kbd>⌘B</kbd> / <kbd>⌘J</kbd> |
+| Python: go to definition / find references / rename | <kbd>F12</kbd> (or <kbd>⌘</kbd>-click) / <kbd>⇧F12</kbd> / <kbd>F2</kbd> |
 
 ## Download
 
@@ -360,6 +364,12 @@ your login shell at start-up; to see what it finds, run the binary with `--check
 src-tauri/target/release/bundle/macos/Scribe.app/Contents/MacOS/scribe --check-tools
 ```
 
+It prints the TeX programs it found (engines, `latexmk`, `bibtex`, `biber`), the system Python,
+the `PATH` it uses and whether your shell answered in time. Which Python a project runs, and
+where it came from (its `.venv`, an activated environment, `PATH`), is under Settings > Python >
+Interpreter; a notebook's log names it too, and a missing module comes with the `pip install`
+command for that Python. The language server's own messages are in the log panel's Python tab.
+
 ## Development
 
 | Path | What is there |
@@ -379,6 +389,10 @@ so a crash can't leave half a file.
 cd src-tauri && cargo test     # back end tests; compiles the example paper
 npx tsc --noEmit               # type-check the front end
 ```
+
+The tests compile with every engine installed. On CI (where `CI` is set) XeLaTeX and LuaLaTeX are
+skipped, since their first run builds font caches for minutes; `SCRIBE_TEST_ALL_ENGINES=1` puts
+them back.
 
 Every push runs both on GitHub Actions. A release is a tag: `node scripts/version.mjs 0.2.0`
 sets the version everywhere, the notes go in [`CHANGELOG.md`](CHANGELOG.md), and pushing the tag
