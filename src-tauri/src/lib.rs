@@ -6,6 +6,7 @@
 
 mod ai;
 mod lsp;
+mod mcp;
 mod python;
 
 use serde::{Deserialize, Serialize};
@@ -2938,6 +2939,15 @@ pub fn run() {
     // way to see why compiling or notebooks don't work on a machine.
     if std::env::args().any(|a| a == "--check-tools") {
         println!("{}", serde_json::to_string(&find_tools()).unwrap_or_default());
+        return;
+    }
+    // `scribe --mcp --project <dir>`: the project's tools for Claude over stdio, no window (mcp.rs)
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--mcp") {
+        if let Err(e) = mcp::serve_from_args(&args) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
         return;
     }
     let builder = tauri::Builder::default();
