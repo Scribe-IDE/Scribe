@@ -2,6 +2,14 @@
 
 Each version's notes become its release notes on GitHub.
 
+## Next
+
+- Use a project from Claude Desktop or Claude Code (MCP): Settings > Claude copies what to add.
+  Claude can read the project, compile it, run its notebooks and, if you allow it, edit its
+  files; edits keep the old text in History.
+- A file open in Scribe reloads when another program changes it on disk (git, a script, Claude),
+  keeping the cursor; with unsaved edits, Scribe asks which version to keep.
+
 ## 1.3.0
 
 - Python language server (BasedPyright, Pyright or python-lsp-server): completion, hover cards,

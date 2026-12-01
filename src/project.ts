@@ -10,6 +10,7 @@ import { createEditorState, prefEffects, view } from "./editor";
 import { isNotebook, leaveNotebook, saveNotebook, stopKernel, updateNotebookView } from "./notebook";
 import { pythonSaved, stopLanguageServer } from "./lsp";
 import { renderPython } from "./python";
+import { noteWritten, resetDiskWatch } from "./diskwatch";
 import { resetPdf } from "./preview";
 import { setPaperless } from "./layout";
 import { closeReader, isPaper, openReader } from "./reader";
@@ -55,6 +56,7 @@ export async function openProject(path: string) {
   resetPdf();
   clearProblems();
   resetTabs();
+  resetDiskWatch();
   setRecent([path, ...getRecent().filter((p) => p !== path)]);
   $("project-name").textContent = baseName(path);
   renderCrumb();
@@ -268,11 +270,15 @@ export async function save() {
   const rel = current;
   if (isNotebook()) {
     await saveNotebook();
-    if (rel.endsWith(".py")) invoke<string>("read_file", { root, rel }).then((text) => pythonSaved(rel, text), () => {});
+    invoke<string>("read_file", { root, rel }).then((text) => {
+      noteWritten(rel, text);
+      pythonSaved(rel, text);
+    }, () => {});
   } else {
     const content = view.state.doc.toString();
     await invoke("write_file", { root, rel, content });
     setDirty(false);
+    noteWritten(rel, content);
     pythonSaved(rel, content);
   }
   refreshIndexSoon(); // new labels, citations or figure cells

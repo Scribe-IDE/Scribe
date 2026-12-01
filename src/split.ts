@@ -3,6 +3,7 @@
 import { EditorView } from "codemirror";
 import { invoke } from "@tauri-apps/api/core";
 import { $, clamp, current, root, setStatus, VIEWABLE } from "./core";
+import { noteWritten } from "./diskwatch";
 import { createEditorState, prefEffects, view } from "./editor";
 import { activeCell, cellViews, isNotebook } from "./notebook";
 import { ICONS } from "./icons";
@@ -21,6 +22,14 @@ export let sideView: EditorView | null = null;
 let sideDirty = false;
 
 export const sideOpen = () => !pane.hidden;
+/** The side pane's file has edits that aren't saved yet. */
+export const sideHasChanges = () => sideDirty;
+
+/** The side pane's file was reloaded from disk: nothing is unsaved any more. */
+export function sideReloaded() {
+  sideDirty = false;
+  if (sideFile) renderTitle(sideFile);
+}
 
 /** The editor that typing-related commands should act on: the side pane if it has the
  *  keyboard, otherwise the main editor, otherwise the notebook cell last used. */
@@ -66,7 +75,9 @@ function clear() {
 
 export async function saveSide() {
   if (!root || !sideFile || !sideView || !sideDirty) return;
-  await invoke("write_file", { root, rel: sideFile, content: sideView.state.doc.toString() });
+  const content = sideView.state.doc.toString();
+  await invoke("write_file", { root, rel: sideFile, content });
+  noteWritten(sideFile, content);
   sideDirty = false;
   renderTitle(sideFile);
 }

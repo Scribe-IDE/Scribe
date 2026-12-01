@@ -373,6 +373,19 @@
       </div>
       <p class="profile-note" id="ai-note">Keys stay in this computer's keychain. Only what a request needs is sent: the selected text, or an error and the lines around it; for the chat, the open file and an outline of the paper.</p>
     </div>
+    <h3 class="settings-group">Claude</h3>
+    <label class="settings-row" title="Lets Claude change files of this project. Every change keeps the old text in History, so it can be undone there.">
+      <span>Let Claude edit files</span>
+      <input id="mcp-writes" type="checkbox" role="switch" />
+    </label>
+    <div class="settings-row" title="Claude Desktop or Claude Code can then read this project, compile it and run its notebooks (MCP)">
+      <span>Use this project from</span>
+      <span class="settings-actions">
+        <button id="mcp-code" class="btn settings-mini">Claude Code</button>
+        <button id="mcp-desktop" class="btn settings-mini">Claude Desktop</button>
+      </span>
+    </div>
+    <p class="profile-note">Copies what to add to Claude. It works on this project's folder only, and an open file reloads when Claude changes it.</p>
     <h3 class="settings-group">Profile</h3>
     <p class="profile-note">Kept on this computer. Signs new papers and the commits you make in Scribe.</p>
     <label class="profile-field"><span>Name</span><input id="profile-name" type="text" autocomplete="off" spellcheck="false" /></label>

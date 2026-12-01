@@ -174,6 +174,19 @@ fn read_file(root: String, rel: String) -> Result<String, String> {
     std::fs::read_to_string(resolve(&root, &rel)?).map_err(|e| e.to_string())
 }
 
+/// When each file last changed and its size, `[mtime ms, bytes]`, or null when it can't be read.
+/// The app compares these to notice files changed by another program (git, Claude over MCP).
+#[tauri::command]
+fn file_stamps(root: String, rels: Vec<String>) -> Vec<Option<(u64, u64)>> {
+    rels.iter()
+        .map(|rel| {
+            let meta = std::fs::metadata(resolve(&root, rel).ok()?).ok()?;
+            let modified = meta.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+            Some((modified.as_millis() as u64, meta.len()))
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn write_file(root: String, rel: String, content: String) -> Result<(), String> {
     let path = resolve(&root, &rel)?;
@@ -1599,6 +1612,12 @@ fn git_init(root: String) -> Result<String, String> {
     git_run(&root_dir, &["init"])
 }
 
+/// This program's own path, for the command that connects Claude to a project (`--mcp`).
+#[tauri::command]
+fn app_binary() -> Result<String, String> {
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+}
+
 // ---------- project search ----------
 
 #[derive(Serialize)]
@@ -2987,7 +3006,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
             list_files, list_dirs, create_dir, rename_path, delete_path, import_files,
-            read_file, write_file, read_binary, compile, compile_snippet, pdf_to_svg, compile_diff, git_log,
+            read_file, write_file, file_stamps, app_binary, read_binary, compile, compile_snippet, pdf_to_svg, compile_diff, git_log,
             ai::ai_stream, ai::ai_set_key, ai::ai_has_key, ai::ai_cancel, ai::ai_models,
             parse_notebook, run_notebook, generate_style,
             git_status, git_branch, git_overview, git_diff, git_commit, git_push, git_init, git_identity, search_project, read_settings, write_settings,

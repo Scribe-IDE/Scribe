@@ -249,6 +249,24 @@ including while typing in `\cite{}`. The References panel lists the bibliography
   project, an outline that follows `\input`, and a side pane for a second file.
 - Open tabs, cursors and panels come back when the project opens again.
 
+## Use it from Claude (MCP)
+
+Scribe can serve a project to Claude Desktop or Claude Code over the
+[Model Context Protocol](https://modelcontextprotocol.io). Settings > Claude copies what to add:
+for Claude Code a `claude mcp add` command, for Claude Desktop an entry for
+`claude_desktop_config.json`. It runs Scribe's own binary without a window:
+
+```sh
+/Applications/Scribe.app/Contents/MacOS/scribe --mcp --project ~/papers/thesis [--allow-writes]
+```
+
+Claude can then list and read the project's files, see the paper's outline, search it, read the
+values the notebooks exported, compile the paper (and get its problems as `file:line`), and run a
+notebook. With `--allow-writes` (Settings > Claude > Let Claude edit files) it can also replace a
+file or an exact piece of one. It works inside that one folder only, like everything in Scribe;
+every write keeps the old text in History, and a file open in Scribe reloads when Claude changes
+it (or asks first, if you have unsaved edits in it).
+
 ## Keyboard shortcuts
 
 On Windows and Linux, <kbd>Ctrl</kbd> takes the place of <kbd>⌘</kbd> and <kbd>Alt</kbd> of

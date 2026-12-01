@@ -20,6 +20,8 @@ import { view } from "./editor";
 import { sizes, togglePane } from "./layout";
 import { activeCell, cellRunners, isNotebook, restartKernel } from "./notebook";
 import { atCursor, installLanguageServer, restartLanguageServer, showPythonOutput } from "./lsp";
+import "./mcpconnect";
+import "./diskwatch";
 import { closeProject, listFiles, openFile, openFolder, openProject } from "./project";
 import { canShowInPdf, focusPdfFind, goToSelectionSource, hasPdf, hasPdfSelection, lastPdf, rerenderPdfSoon, showInPdf, zoomPdf } from "./preview";
 import { refreshEditors, setCompileOnSave, setCompileOnType, settings, toggleSettings, updateSettings, zoom } from "./settings";
