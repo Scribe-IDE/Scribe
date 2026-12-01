@@ -3,28 +3,70 @@ name: Release
 # Pushing a tag like v0.2.0 builds the installers on each system and drafts a GitHub release with
 # them, the update signatures and latest.json (which the app's updater reads once the release is
 # published). The notes come from that version's section of CHANGELOG.md.
+#
+# Run it by hand (Actions > Release > Run workflow) to build one platform again for a tag that
+# already has a release, e.g. when GitHub had no macOS runner free: the files are added to that
+# release and latest.json gains the platform.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to build, e.g. v1.3.0"
+        required: true
+      platform:
+        description: "Which build"
+        type: choice
+        default: macos-15
+        options: [macos-15, macos-15-intel, ubuntu-22.04, windows-latest, all]
 
 permissions:
   contents: write
 
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
 jobs:
+  # The platforms to build: all of them for a pushed tag, the chosen one for a manual run.
+  platforms:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          CHOSEN: ${{ inputs.platform || 'all' }}
+        run: |
+          # macOS builds one universal app (both slices) on either an Apple silicon or an Intel runner
+          mac='{"platform":"macos-15","mac":true,"args":"--target universal-apple-darwin"}'
+          intel='{"platform":"macos-15-intel","mac":true,"args":"--target universal-apple-darwin"}'
+          linux='{"platform":"ubuntu-22.04","mac":false,"args":""}'
+          windows='{"platform":"windows-latest","mac":false,"args":""}'
+          case "$CHOSEN" in
+            all) list="[$mac,$linux,$windows]" ;;
+            macos-15) list="[$mac]" ;;
+            macos-15-intel) list="[$intel]" ;;
+            ubuntu-22.04) list="[$linux]" ;;
+            windows-latest) list="[$windows]" ;;
+            *) echo "::error::Unknown platform $CHOSEN"; exit 1 ;;
+          esac
+          echo "include=$list" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: platforms
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: macos-latest
-            args: --target universal-apple-darwin
-          - platform: ubuntu-22.04
-            args: ""
-          - platform: windows-latest
-            args: ""
+        include: ${{ fromJSON(needs.platforms.outputs.include) }}
     runs-on: ${{ matrix.platform }}
+    # a runner that never comes, or a hang, fails the job instead of holding the release
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Linux dependencies
         if: matrix.platform == 'ubuntu-22.04'
@@ -39,7 +81,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.mac && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: swatinem/rust-cache@v2
         with:
@@ -74,7 +116,7 @@ jobs:
       # password, and the team). Without them the app is built as before, and macOS asks the user
       # to confirm it the first time.
       - name: Apple signing
-        if: matrix.platform == 'macos-latest'
+        if: matrix.mac
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -113,7 +155,7 @@ jobs:
         id: notes
         shell: bash
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           {
             echo "body<<NOTES"
             awk -v v="$version" '$0 ~ "^## "v"([ (]|$)" {on=1; next} /^## / {on=0} on' CHANGELOG.md
@@ -126,16 +168,18 @@ jobs:
           # the key comes trimmed from the check above; it has no password
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Scribe ${{ github.ref_name }}
+          # an existing release for the tag (a manual rerun) gets the files added, and its
+          # latest.json gains this platform
+          tagName: ${{ env.TAG }}
+          releaseName: Scribe ${{ env.TAG }}
           releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.TAG, '-') }}
           args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
 
       # When signed, check that macOS accepts the app the way a downloaded copy is checked.
       - name: Check the macOS signature
-        if: matrix.platform == 'macos-latest' && env.APPLE_SIGNING_IDENTITY != ''
+        if: matrix.mac && env.APPLE_SIGNING_IDENTITY != ''
         run: |
           app=src-tauri/target/universal-apple-darwin/release/bundle/macos/Scribe.app
           codesign --verify --deep --strict --verbose=2 "$app"
