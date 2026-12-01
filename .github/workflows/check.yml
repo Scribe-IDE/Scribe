@@ -8,6 +8,8 @@ on:
 jobs:
   check:
     runs-on: ubuntu-22.04
+    # the tests take minutes; a hang must fail the run, not wait for GitHub to give up on it
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -40,7 +42,9 @@ jobs:
         # a failure's message also goes up as an annotation, readable without the full log
         run: |
           set -o pipefail
-          cargo test 2>&1 | tee test.log || {
-            grep -E "panicked at|^---- |assertion|FAILED" test.log | head -30 | sed 's/^/::error::/'
+          # a test that hangs stops here after 10 minutes, and cargo's "has been running for over
+          # 60 seconds" lines name it in the annotations
+          timeout --kill-after=30 600 cargo test 2>&1 | tee test.log || {
+            grep -E "panicked at|^---- |assertion|FAILED|running for over" test.log | head -30 | sed 's/^/::error::/'
             exit 1
           }

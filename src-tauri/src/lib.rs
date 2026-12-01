@@ -2652,8 +2652,11 @@ fn login_shell_path_with(shell: &str, limit: std::time::Duration) -> Option<Stri
             Err(_) => break None, // timed out, or the shell ended without printing PATH
         }
     };
-    // Stop the shell and anything it left behind (kill -KILL -<group>), then reap it.
-    let _ = Command::new("kill").args(["-KILL", &format!("-{}", child.id())]).stderr(std::process::Stdio::null()).status();
+    // Stop the shell and anything it left behind (its process group), then reap it.
+    // SAFETY: killpg only sends a signal; the group is the one process_group(0) made for this child.
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
+    }
     let _ = child.kill();
     let _ = child.wait();
     found.filter(|p| !p.is_empty())
@@ -3154,7 +3157,11 @@ mod tests {
 
     #[test]
     fn compiles_with_each_chosen_engine() {
-        for engine in ["pdflatex", "xelatex", "lualatex"] {
+        // XeLaTeX and LuaLaTeX build font caches on their first run, which takes minutes on a fresh
+        // CI machine; there pdfLaTeX alone is checked unless SCRIBE_TEST_ALL_ENGINES is set.
+        let all = std::env::var_os("CI").is_none() || std::env::var_os("SCRIBE_TEST_ALL_ENGINES").is_some();
+        let engines: &[&str] = if all { &["pdflatex", "xelatex", "lualatex"] } else { &["pdflatex"] };
+        for &engine in engines {
             if !has(engine) || !has("bibtex") {
                 eprintln!("skipped {engine}: not installed");
                 continue;

@@ -30,6 +30,10 @@ futures-util = "0.3"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 # The system spell checker (same dictionaries and learned words as every other Mac app).
+# Stopping the login-shell probe's whole process group (killpg).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSRange", "NSEnumerator"] }
